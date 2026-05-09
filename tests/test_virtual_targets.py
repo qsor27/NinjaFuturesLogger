@@ -249,3 +249,60 @@ def test_engine_long_clean_phase1_hit_when_target_below_real_exit():
     out = simulate(position, bars, settings, session_end=None)
     assert out[0].status.value == "hit"
     assert out[0].hit_phase == 1
+
+
+def test_engine_long_be_stop_in_phase2_yields_miss():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0], be_offset_pts=1.0)  # BE = 21001
+    bars = [
+        _bar(0, o=21000, h=21005, lo=21000, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21012, lo=21005, c=21006),  # phase 2: drift down
+        _bar(6, o=21006, h=21006, lo=21000, c=21001),  # low=21000 <= BE=21001 -> stop
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    assert out[0].status.value == "miss"
+
+
+def test_engine_long_phase1_low_below_entry_does_not_stop():
+    """During phase 1 the BE stop is NOT active, so a low below entry does
+    not abort the simulation."""
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0], be_offset_pts=1.0)
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20990, c=21003),
+        _bar(1, o=21003, h=21010, lo=20995, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21021, lo=21013, c=21020),  # phase 2 hit
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    assert out[0].status.value == "hit"
+    assert out[0].hit_phase == 2
+
+
+def test_engine_short_be_stop_in_phase2_yields_miss():
+    position = _short_position(
+        entry_price=21000.0, exit_price=20990.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0], be_offset_pts=1.0)  # BE = 20999
+    bars = [
+        _bar(0, o=21000, h=21000, lo=20995, c=20997),
+        _bar(1, o=20997, h=20998, lo=20992, c=20993),
+        _bar(2, o=20993, h=20993, lo=20990, c=20991),
+        _bar(3, o=20991, h=20991, lo=20990, c=20990),
+        _bar(4, o=20990, h=20990, lo=20988, c=20990),
+        _bar(5, o=20990, h=20995, lo=20988, c=20994),
+        _bar(6, o=20994, h=21000, lo=20992, c=20999),  # high=21000 >= BE=20999 -> stop
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    assert out[0].status.value == "miss"

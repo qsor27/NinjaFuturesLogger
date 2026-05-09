@@ -88,6 +88,7 @@ def simulate(
 
     saw_any_phase2_bar = False
     window_completed = False
+    be_active = False
 
     for bar in bars:
         # Filter to entry .. session_end (or unbounded for until_be_stop)
@@ -103,18 +104,44 @@ def simulate(
 
         phase = 1 if bar.time <= position.exit_time else 2
         if phase == 2:
+            be_active = True
             saw_any_phase2_bar = True
 
-        # Task 4: clean-hit detection only.
-        # BE stop, ambiguity, trailing are added in Tasks 5, 6, 7.
+        # Stop detection (Task 5). Trailing ladder lands in Task 7; for now
+        # stop_level == be_level whenever be_active.
+        stop_level = be_level
+        stop_touched = False
+        if be_active:
+            stop_touched = (sign == 1 and bar.low <= stop_level) or (
+                sign == -1 and bar.high >= stop_level
+            )
+
+        # TP detection - clean hits only in this task.
+        clean_hit_this_bar = False
         for n, tp in outcomes_template:
             if states[n]["status"] is not None:
                 continue
             tp_touched = (sign == 1 and bar.high >= tp) or (sign == -1 and bar.low <= tp)
-            if tp_touched:
-                states[n]["status"] = OutcomeStatus.HIT
-                states[n]["hit_phase"] = phase
-                states[n]["hit_time"] = bar.time
+            if not tp_touched:
+                # Targets are sorted ascending, so once a closer unhit target
+                # is not touched, neither are the farther ones.
+                break
+            states[n]["status"] = OutcomeStatus.HIT
+            states[n]["hit_phase"] = phase
+            states[n]["hit_time"] = bar.time
+            clean_hit_this_bar = True
+
+        # If stop hit alone (no clean TP hit on this bar), all unhit targets
+        # become MISS and the simulation halts.
+        if stop_touched and not clean_hit_this_bar:
+            for n, _tp in outcomes_template:
+                if states[n]["status"] is None:
+                    states[n]["status"] = OutcomeStatus.MISS
+                    states[n]["hit_phase"] = 2
+                    states[n]["hit_time"] = bar.time
+                    states[n]["miss_exit_price"] = stop_level
+            window_completed = True
+            break
 
     # End-of-window finalization for clean-hit-only world.
     for n, _tp in outcomes_template:
