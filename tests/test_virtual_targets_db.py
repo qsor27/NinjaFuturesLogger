@@ -266,3 +266,52 @@ def test_on_bars_arrived_requeues_pending_for_overlapping_window(tmp_path):
         p, account="*", instrument="MNQ", entry_execution_id="exec-entry"
     )
     assert rows[0].status == OutcomeStatus.HIT
+
+
+def test_rollback_via_pipeline_cascades_to_outcomes_and_overrides(db):
+    """Rolling back executions via ImportPipeline.rollback also deletes
+    target_outcomes and virtual_target_overrides for those executions, atomically."""
+    from zoneinfo import ZoneInfo
+
+    from services.import_pipeline import ImportPipeline
+
+    upsert_settings(db, _settings())
+    run_simulation_for_position(db, account="*", instrument="MNQ", entry_execution_id="exec-entry")
+
+    # Insert override row
+    conn = connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO virtual_target_overrides "
+            "(account, instrument, entry_execution_id, target_n, "
+            " resolved_as, resolved_at, resolved_by) "
+            "VALUES ('*','MNQ','exec-entry',2,'hit','2026-04-23T10:42:00Z','user')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pipeline = ImportPipeline(
+        db_path=db,
+        trader_tz=ZoneInfo("America/Chicago"),
+        post_tick_hooks=[],
+    )
+    deleted = pipeline.rollback(["exec-entry", "exec-exit"])
+    assert deleted == 2
+
+    conn = connect(db)
+    try:
+        out = conn.execute(
+            "SELECT * FROM target_outcomes WHERE entry_execution_id='exec-entry'"
+        ).fetchall()
+        ovr = conn.execute(
+            "SELECT * FROM virtual_target_overrides WHERE entry_execution_id='exec-entry'"
+        ).fetchall()
+        execs = conn.execute(
+            "SELECT * FROM executions WHERE nt_execution_id IN ('exec-entry','exec-exit')"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert execs == []
+    assert out == []
+    assert ovr == []

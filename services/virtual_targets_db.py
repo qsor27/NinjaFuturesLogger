@@ -257,24 +257,36 @@ def mark_outcomes_stale(db_path: Path, *, account: str, instrument: str) -> int:
         conn.close()
 
 
-def delete_for_executions(db_path: Path, execution_ids: Iterable[str]) -> int:
+def delete_for_executions_conn(conn, execution_ids: Iterable[str]) -> int:
+    """Connection-aware variant for use inside an existing transaction.
+
+    Caller owns BEGIN/COMMIT/ROLLBACK. Returns number of target_outcomes rows
+    deleted (overrides count is not returned; usually zero).
+    """
     ids = list(execution_ids)
     if not ids:
         return 0
     placeholders = ",".join("?" for _ in ids)
+    cur = conn.execute(
+        f"DELETE FROM target_outcomes WHERE entry_execution_id IN ({placeholders})",
+        ids,
+    )
+    conn.execute(
+        f"DELETE FROM virtual_target_overrides " f"WHERE entry_execution_id IN ({placeholders})",
+        ids,
+    )
+    return cur.rowcount
+
+
+def delete_for_executions(db_path: Path, execution_ids: Iterable[str]) -> int:
+    ids = list(execution_ids)
+    if not ids:
+        return 0
     conn = connect(db_path)
     try:
-        cur = conn.execute(
-            f"DELETE FROM target_outcomes WHERE entry_execution_id IN ({placeholders})",
-            ids,
-        )
-        conn.execute(
-            f"DELETE FROM virtual_target_overrides "
-            f"WHERE entry_execution_id IN ({placeholders})",
-            ids,
-        )
+        deleted = delete_for_executions_conn(conn, ids)
         conn.commit()
-        return cur.rowcount
+        return deleted
     finally:
         conn.close()
 

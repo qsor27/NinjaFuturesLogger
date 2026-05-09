@@ -78,11 +78,14 @@ class ImportPipeline:
         return results
 
     def rollback(self, nt_execution_ids: Sequence[str]) -> int:
+        from services.virtual_targets_db import delete_for_executions_conn
+
         conn = connect(self.db_path)
         try:
             conn.execute("BEGIN")
             try:
                 deleted = delete_executions(conn, nt_execution_ids)
+                delete_for_executions_conn(conn, nt_execution_ids)
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
