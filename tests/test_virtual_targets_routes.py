@@ -83,3 +83,222 @@ def test_delete_settings(client):
     assert resp.status_code == 204
     resp = c.get("/api/virtual-targets/settings/%2A/MNQ")
     assert resp.status_code == 404
+
+
+# Helpers used by per-position tests
+
+_EPOCH_INT = 1777127400  # int(datetime(2026, 4, 23, 14, 30, tzinfo=UTC).timestamp())
+
+
+def _seed_for_hit_outcome(db_path):
+    """Seed exec rows + bars + settings + run sim. Outcome will be HIT."""
+    from db import connect
+    from models.virtual_target import (
+        AmbiguousPolicy,
+        TrailingMode,
+        VirtualTargetSettings,
+        WatchWindowMode,
+    )
+    from services.virtual_targets_config import upsert_settings
+    from services.virtual_targets_db import run_simulation_for_position
+
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO executions (nt_execution_id, account, instrument, "
+            "  timestamp, side, original_action, quantity, price, commission, "
+            "  entry_exit, position_after, source_order_id, source_filename, "
+            "  imported_at) VALUES "
+            "  ('exec-entry','*','MNQ',?,'Buy','Buy',1,21000.0,0.5,'Entry',NULL,NULL,'t.csv',?), "
+            "  ('exec-exit','*','MNQ',?,'Sell','Sell',1,21010.0,0.5,'Exit',NULL,NULL,'t.csv',?)",
+            (_EPOCH_INT, _EPOCH_INT, _EPOCH_INT + 5 * 60, _EPOCH_INT),
+        )
+        for i, (h, lo) in enumerate(
+            [
+                (21005, 20999),
+                (21010, 21002),
+                (21010, 21008),
+                (21010, 21008),
+                (21010, 21008),
+                (21015, 21009),
+                (21021, 21013),
+            ]
+        ):
+            t = _EPOCH_INT + i * 60
+            conn.execute(
+                "INSERT INTO bars (instrument, timeframe, time, open, high, low, "
+                "  close, volume, source, fetched_at) "
+                "VALUES ('MNQ', '1m', ?, ?, ?, ?, ?, 0, 'test', ?)",
+                (t, 21000.0 + i, h, lo, 21000.0 + i, _EPOCH_INT),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    upsert_settings(
+        db_path,
+        VirtualTargetSettings(
+            account="*",
+            instrument="MNQ",
+            enabled=True,
+            target_distances_pts=[20.0],
+            be_offset_pts=1.0,
+            watch_window_mode=WatchWindowMode.SESSION_END,
+            trailing_mode=TrailingMode.NONE,
+            ambiguous_policy=AmbiguousPolicy.CONSERVATIVE,
+            runner_contracts=1.0,
+            runner_commission_per_side=0.5,
+            settings_revision=1,
+        ),
+    )
+    run_simulation_for_position(
+        db_path, account="*", instrument="MNQ", entry_execution_id="exec-entry"
+    )
+
+
+def _seed_for_ambiguous_outcome(db_path):
+    """Same seed shape but bar 6 reaches both TP2 and BE -> AMBIGUOUS."""
+    from db import connect
+    from models.virtual_target import (
+        AmbiguousPolicy,
+        TrailingMode,
+        VirtualTargetSettings,
+        WatchWindowMode,
+    )
+    from services.virtual_targets_config import upsert_settings
+    from services.virtual_targets_db import run_simulation_for_position
+
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO executions (nt_execution_id, account, instrument, "
+            "  timestamp, side, original_action, quantity, price, commission, "
+            "  entry_exit, position_after, source_order_id, source_filename, "
+            "  imported_at) VALUES "
+            "  ('exec-entry','*','MNQ',?,'Buy','Buy',1,21000.0,0.5,'Entry',NULL,NULL,'t.csv',?), "
+            "  ('exec-exit','*','MNQ',?,'Sell','Sell',1,21010.0,0.5,'Exit',NULL,NULL,'t.csv',?)",
+            (_EPOCH_INT, _EPOCH_INT, _EPOCH_INT + 5 * 60, _EPOCH_INT),
+        )
+        # Bar 6 high=21021 (>= TP2=21020) AND low=21000 (<= BE=21001) -> tie
+        for i, (h, lo) in enumerate(
+            [
+                (21005, 20999),
+                (21010, 21002),
+                (21010, 21008),
+                (21010, 21008),
+                (21010, 21008),
+                (21015, 21009),
+                (21021, 21000),
+            ]
+        ):
+            t = _EPOCH_INT + i * 60
+            conn.execute(
+                "INSERT INTO bars (instrument, timeframe, time, open, high, low, "
+                "  close, volume, source, fetched_at) "
+                "VALUES ('MNQ', '1m', ?, ?, ?, ?, ?, 0, 'test', ?)",
+                (t, 21000.0 + i, h, lo, 21000.0 + i, _EPOCH_INT),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    upsert_settings(
+        db_path,
+        VirtualTargetSettings(
+            account="*",
+            instrument="MNQ",
+            enabled=True,
+            target_distances_pts=[20.0],
+            be_offset_pts=1.0,
+            watch_window_mode=WatchWindowMode.SESSION_END,
+            trailing_mode=TrailingMode.NONE,
+            ambiguous_policy=AmbiguousPolicy.CONSERVATIVE,
+            runner_contracts=1.0,
+            runner_commission_per_side=0.5,
+            settings_revision=1,
+        ),
+    )
+    run_simulation_for_position(
+        db_path, account="*", instrument="MNQ", entry_execution_id="exec-entry"
+    )
+
+
+def test_get_position_outcomes_returns_404_when_no_outcomes(client):
+    c, _ = client
+    resp = c.get("/api/positions/%2A/MNQ/exec-entry/virtual-targets")
+    assert resp.status_code == 404
+
+
+def test_get_position_outcomes_returns_hit_with_applied_status(client):
+    c, db = client
+    _seed_for_hit_outcome(db)
+    resp = c.get("/api/positions/%2A/MNQ/exec-entry/virtual-targets")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["position"]["entry_price"] == 21000.0
+    assert body["position"]["side"] == "Long"
+    assert body["outcomes"][0]["status"] == "hit"
+    assert body["outcomes"][0]["applied_status"] == "hit"
+    assert body["outcomes"][0]["override"] is None
+
+
+def test_post_override_409_when_not_ambiguous(client):
+    c, db = client
+    _seed_for_hit_outcome(db)
+    resp = c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "miss"},
+    )
+    assert resp.status_code == 409
+
+
+def test_post_override_400_when_invalid_resolved_as(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    resp = c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "skip"},
+    )
+    assert resp.status_code == 400
+
+
+def test_post_override_succeeds_for_ambiguous(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    resp = c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "hit"},
+    )
+    assert resp.status_code == 200
+    resp = c.get("/api/positions/%2A/MNQ/exec-entry/virtual-targets")
+    o = resp.get_json()["outcomes"][0]
+    assert o["status"] == "ambiguous"
+    assert o["applied_status"] == "hit"
+    assert o["override"]["resolved_as"] == "hit"
+
+
+def test_delete_override_reverts_to_policy(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "hit"},
+    )
+    resp = c.delete("/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override")
+    assert resp.status_code == 204
+    resp = c.get("/api/positions/%2A/MNQ/exec-entry/virtual-targets")
+    o = resp.get_json()["outcomes"][0]
+    # Conservative policy: ambiguous -> miss
+    assert o["status"] == "ambiguous"
+    assert o["applied_status"] == "miss"
+    assert o["override"] is None
+
+
+def test_post_override_404_when_target_n_unknown(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    resp = c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/9/override",
+        json={"resolved_as": "hit"},
+    )
+    assert resp.status_code == 404
