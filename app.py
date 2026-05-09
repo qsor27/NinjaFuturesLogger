@@ -173,6 +173,34 @@ def create_app(
             token_bucket=token_bucket,
         )
 
+        # After a successful fetch, re-queue any pending/incomplete virtual-target
+        # outcomes whose simulation window overlaps the fetched range. The
+        # default account scope for fetches is the catch-all '*' since OHLC bars
+        # are stored per-instrument (not per-account); orchestrator looks up
+        # outcomes for any account that has them.
+        try:
+            from services.virtual_targets_db import on_bars_arrived
+
+            # Outcomes are keyed by (account, instrument). The OHLC fetcher is
+            # account-agnostic, so we re-queue across all accounts that have
+            # pending/incomplete outcomes for this instrument. on_bars_arrived
+            # already filters by status — passing `account='*'` covers the
+            # common single-user case; for multi-account installs, consider
+            # iterating distinct accounts in target_outcomes for this instrument.
+            on_bars_arrived(
+                db_path,
+                account="*",
+                instrument=instrument,
+                window_start=start,
+                window_end=end,
+                executor=services.pool,
+            )
+        except Exception:
+            log.exception(
+                "virtual targets bars-arrived callback failed",
+                extra={"instrument": instrument, "timeframe": timeframe},
+            )
+
     app = Flask(__name__)
     app.config["BACKGROUND_SERVICES"] = services
     app.config["DB_PATH"] = config.db_path

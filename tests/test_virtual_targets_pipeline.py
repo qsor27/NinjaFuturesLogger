@@ -136,3 +136,65 @@ def test_post_tick_hook_writes_outcomes(tmp_config):
     )
     assert len(rows) == 1
     assert rows[0].status == OutcomeStatus.HIT
+
+
+def test_bars_arrived_settles_pending_outcomes(tmp_config):
+    """When new bars arrive after a position closed, on_bars_arrived re-runs
+    simulation and resolves PENDING outcomes."""
+    from app import create_app
+    from services.virtual_targets_db import on_bars_arrived
+
+    app, services = create_app(tmp_config, start_background=False)
+    db = Path(tmp_config.db_path)
+
+    # Closed position, NO bars yet
+    _seed(db, with_exit=True, with_bars=False)
+    upsert_settings(db, _settings_payload())
+
+    # Run hook chain — outcomes become PENDING (no bars to walk)
+    pipeline = app.config["FTL_IMPORT_PIPELINE"]
+    for hook in pipeline.post_tick_hooks:
+        hook(None, None, [("*", "MNQ")])
+    services.pool.shutdown(wait=True)
+    rows = list_outcomes_for_position(
+        db, account="*", instrument="MNQ", entry_execution_id="exec-entry"
+    )
+    assert rows[0].status == OutcomeStatus.PENDING
+
+    # Now bars arrive
+    conn = connect(db)
+    try:
+        for i, (h, lo) in enumerate(
+            [
+                (21005, 20999),
+                (21010, 21002),
+                (21010, 21008),
+                (21010, 21008),
+                (21010, 21008),
+                (21015, 21009),
+                (21021, 21013),
+            ]
+        ):
+            t = _EPOCH_INT + i * 60
+            conn.execute(
+                "INSERT INTO bars (instrument, timeframe, time, open, high, low, "
+                "  close, volume, source, fetched_at) "
+                "VALUES ('MNQ', '1m', ?, ?, ?, ?, ?, 0, 'test', ?)",
+                (t, 21000.0 + i, h, lo, 21000.0 + i, _EPOCH_INT),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    on_bars_arrived(
+        db,
+        account="*",
+        instrument="MNQ",
+        window_start=_EPOCH_INT,
+        window_end=_EPOCH_INT + 10 * 60,
+    )
+
+    rows = list_outcomes_for_position(
+        db, account="*", instrument="MNQ", entry_execution_id="exec-entry"
+    )
+    assert rows[0].status == OutcomeStatus.HIT
