@@ -17,6 +17,7 @@ from models.position import Position
 from models.virtual_target import (
     OutcomeStatus,
     TargetOutcome,
+    TrailingMode,
     VirtualTargetSettings,
     WatchWindowMode,
 )
@@ -74,6 +75,7 @@ def simulate(
 
     sign = _sign_for(position.side)
     be_level = _be_level(position, settings)
+    ladder = be_level
 
     # Per-target state
     states: dict[int, dict] = {
@@ -107,9 +109,11 @@ def simulate(
             be_active = True
             saw_any_phase2_bar = True
 
-        # Stop detection (Task 5). Trailing ladder lands in Task 7; for now
-        # stop_level == be_level whenever be_active.
-        stop_level = be_level
+        # Stop detection. When trailing is enabled (PREV_TP) and BE is active,
+        # the ladder replaces BE as the stop level.
+        stop_level = (
+            ladder if (be_active and settings.trailing_mode == TrailingMode.PREV_TP) else be_level
+        )
         stop_touched = False
         if be_active:
             stop_touched = (sign == 1 and bar.low <= stop_level) or (
@@ -150,6 +154,14 @@ def simulate(
             states[n]["hit_phase"] = phase
             states[n]["hit_time"] = bar.time
             clean_hit_this_bar = True
+            if settings.trailing_mode == TrailingMode.PREV_TP and phase == 2:
+                if n == 2:
+                    ladder = position.exit_price
+                else:
+                    # outcomes_template[i] = (target_n=i+2, target_price). For
+                    # current target n, the previous configured TP is at index
+                    # (n-1) - 2 = n - 3.
+                    ladder = outcomes_template[n - 3][1]
 
         if stop_touched and not (clean_hit_this_bar or ambiguous_this_bar):
             for n, _tp in outcomes_template:
@@ -170,6 +182,7 @@ def simulate(
         if states[n]["status"] is None:
             if window_completed and saw_any_phase2_bar:
                 states[n]["status"] = OutcomeStatus.MISS
+                states[n]["miss_exit_price"] = ladder if be_active else be_level
             elif saw_any_phase2_bar:
                 states[n]["status"] = OutcomeStatus.INCOMPLETE
             else:

@@ -13,6 +13,7 @@ from models.virtual_target import (
     VirtualTargetSettings,
     WatchWindowMode,
 )
+from services.instruments import get_multiplier
 from services.virtual_targets import simulate
 
 
@@ -346,3 +347,58 @@ def test_engine_ambiguous_cascade_higher_tp_in_same_bar():
     by_n = {o.target_n: o for o in out}
     assert by_n[2].status.value == "ambiguous"
     assert by_n[3].status.value == "ambiguous"
+
+
+def test_engine_trailing_n2_ladder_uses_real_exit_price():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    # TP2=20 (21020), TP3=35 (21035). Trailing on. BE=21001.
+    settings = _settings(
+        target_distances_pts=[20.0, 35.0],
+        be_offset_pts=1.0,
+        trailing_mode=TrailingMode.PREV_TP,
+    )
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21021, lo=21013, c=21020),  # TP2 hits → ladder=21010
+        # bar 7: low=21008 < ladder(21010) → trailing stop hits before TP3 (21035)
+        _bar(7, o=21020, h=21025, lo=21008, c=21010),
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    by_n = {o.target_n: o for o in out}
+    assert by_n[2].status.value == "hit"
+    assert by_n[3].status.value == "miss"
+    # TP3 miss-exit = ladder = exit_price (21010); commission = 2*0.5*1 = 1.0
+    expected = (21010.0 - 21000.0) * 1 * 1.0 * get_multiplier("MNQ") - 2 * 0.5 * 1.0
+    assert by_n[3].runner_pnl_if_miss == pytest.approx(expected)
+
+
+def test_engine_trailing_n3_ladder_uses_tp2_configured_price():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(
+        target_distances_pts=[20.0, 35.0],
+        be_offset_pts=1.0,
+        trailing_mode=TrailingMode.PREV_TP,
+    )
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21021, lo=21013, c=21020),  # TP2 hits → ladder=21010 (real exit)
+        _bar(7, o=21020, h=21036, lo=21015, c=21035),  # TP3 hits → ladder=21020 (TP2 configured)
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    by_n = {o.target_n: o for o in out}
+    assert by_n[2].status.value == "hit"
+    assert by_n[3].status.value == "hit"
