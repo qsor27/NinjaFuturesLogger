@@ -480,3 +480,25 @@ def test_engine_until_be_stop_no_stop_no_hit_yields_pending():
     ]
     out = simulate(position, bars, settings, session_end=None)
     assert out[0].status.value == "pending"
+
+
+def test_engine_open_position_returns_all_skipped():
+    position = _long_position(entry_offset_min=0, exit_offset_min=5)
+    open_position = position.model_copy(update={"exit_time": None, "exit_price": None})
+    settings = _settings(target_distances_pts=[20.0, 35.0])
+    out = simulate(open_position, [], settings, session_end=None)
+    assert all(o.status.value == "skipped" for o in out)
+    assert {o.target_n for o in out} == {2, 3}
+    assert all(o.runner_pnl_if_hit == 0.0 and o.runner_pnl_if_miss == 0.0 for o in out)
+
+
+def test_engine_disabled_settings_returns_all_skipped():
+    position = _long_position()
+    settings = _settings(enabled=False, target_distances_pts=[20.0])
+    out = simulate(
+        position,
+        [_bar(6, o=21014, h=21025, lo=21013, c=21020)],
+        settings,
+        session_end=None,
+    )
+    assert out[0].status.value == "skipped"
