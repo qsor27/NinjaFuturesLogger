@@ -116,30 +116,52 @@ def simulate(
                 sign == -1 and bar.high >= stop_level
             )
 
-        # TP detection - clean hits only in this task.
+        ambiguous_this_bar = False
         clean_hit_this_bar = False
         for n, tp in outcomes_template:
             if states[n]["status"] is not None:
                 continue
             tp_touched = (sign == 1 and bar.high >= tp) or (sign == -1 and bar.low <= tp)
             if not tp_touched:
-                # Targets are sorted ascending, so once a closer unhit target
-                # is not touched, neither are the farther ones.
+                # Targets are sorted ascending; closer-not-touched ⇒ farther
+                # also not touched. Stop scanning.
+                break
+            if stop_touched:
+                # Intrabar tie — record THIS target plus any higher unhit
+                # targets reached in the same bar's range as ambiguous.
+                states[n]["status"] = OutcomeStatus.AMBIGUOUS
+                states[n]["hit_phase"] = phase
+                states[n]["hit_time"] = bar.time
+                states[n]["miss_exit_price"] = stop_level
+                ambiguous_this_bar = True
+                for nn, tpp in outcomes_template:
+                    if nn <= n or states[nn]["status"] is not None:
+                        continue
+                    higher_touched = (sign == 1 and bar.high >= tpp) or (
+                        sign == -1 and bar.low <= tpp
+                    )
+                    if higher_touched:
+                        states[nn]["status"] = OutcomeStatus.AMBIGUOUS
+                        states[nn]["hit_phase"] = phase
+                        states[nn]["hit_time"] = bar.time
+                        states[nn]["miss_exit_price"] = stop_level
                 break
             states[n]["status"] = OutcomeStatus.HIT
             states[n]["hit_phase"] = phase
             states[n]["hit_time"] = bar.time
             clean_hit_this_bar = True
 
-        # If stop hit alone (no clean TP hit on this bar), all unhit targets
-        # become MISS and the simulation halts.
-        if stop_touched and not clean_hit_this_bar:
+        if stop_touched and not (clean_hit_this_bar or ambiguous_this_bar):
             for n, _tp in outcomes_template:
                 if states[n]["status"] is None:
                     states[n]["status"] = OutcomeStatus.MISS
                     states[n]["hit_phase"] = 2
                     states[n]["hit_time"] = bar.time
                     states[n]["miss_exit_price"] = stop_level
+            window_completed = True
+            break
+
+        if ambiguous_this_bar:
             window_completed = True
             break
 

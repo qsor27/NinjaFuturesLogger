@@ -306,3 +306,43 @@ def test_engine_short_be_stop_in_phase2_yields_miss():
     ]
     out = simulate(position, bars, settings, session_end=None)
     assert out[0].status.value == "miss"
+
+
+def test_engine_ambiguous_intrabar_tie_long():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0], be_offset_pts=1.0)  # BE=21001
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21010, lo=21008, c=21009),
+        _bar(6, o=21009, h=21021, lo=21000, c=21010),  # high>=TP AND low<=BE -> tie
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    assert out[0].status.value == "ambiguous"
+    assert out[0].hit_phase == 2
+
+
+def test_engine_ambiguous_cascade_higher_tp_in_same_bar():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[15.0, 20.0])
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21010, lo=21008, c=21009),
+        # bar 6 reaches both TP2(15->21015) and TP3(20->21020) AND BE(21000)
+        _bar(6, o=21009, h=21025, lo=21000, c=21010),
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    by_n = {o.target_n: o for o in out}
+    assert by_n[2].status.value == "ambiguous"
+    assert by_n[3].status.value == "ambiguous"
