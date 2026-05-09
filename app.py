@@ -90,6 +90,70 @@ def create_app(
         post_tick_hooks=[_integrity_hook],
     )
 
+    def _virtual_targets_hook(_result, _parsed, affected):
+        from models.execution import Execution
+        from services.positions import build_positions
+        from services.virtual_targets_config import get_settings
+        from services.virtual_targets_db import enqueue_simulation
+
+        for acct, inst in affected:
+            try:
+                settings = get_settings(config.db_path, account=acct, instrument=inst)
+                if settings is None or not settings.enabled:
+                    continue
+
+                # Build positions from current executions for this (acct, inst)
+                conn = connect(config.db_path)
+                try:
+                    rows = conn.execute(
+                        "SELECT nt_execution_id, account, instrument, timestamp, "
+                        "  side, original_action, quantity, price, commission, "
+                        "  entry_exit, position_after, source_order_id, "
+                        "  source_filename, imported_at "
+                        "FROM executions WHERE account = ? AND instrument = ? "
+                        "ORDER BY timestamp, nt_execution_id",
+                        (acct, inst),
+                    ).fetchall()
+                finally:
+                    conn.close()
+                executions = [
+                    Execution(
+                        nt_execution_id=r["nt_execution_id"],
+                        account=r["account"],
+                        instrument=r["instrument"],
+                        timestamp=r["timestamp"],
+                        side=r["side"],
+                        original_action=r["original_action"],
+                        quantity=r["quantity"],
+                        price=r["price"],
+                        commission=r["commission"],
+                        entry_exit=r["entry_exit"],
+                        position_after=r["position_after"],
+                        source_order_id=r["source_order_id"],
+                        source_filename=r["source_filename"],
+                        imported_at=r["imported_at"],
+                    )
+                    for r in rows
+                ]
+                positions, _ = build_positions(executions)
+                for p in positions:
+                    if p.exit_time is None:
+                        continue
+                    enqueue_simulation(
+                        services.pool,
+                        config.db_path,
+                        account=acct,
+                        instrument=inst,
+                        entry_execution_id=p.entry_execution_id,
+                    )
+            except Exception:
+                log.exception(
+                    "virtual targets hook failed",
+                    extra={"acct": acct, "inst": inst},
+                )
+
+    pipeline.post_tick_hooks.append(_virtual_targets_hook)
+
     ohlc_registry = build_default_registry(clock=lambda: int(_time.time()), db_path=config.db_path)
     ohlc_jobs = FetchJobRegistry()
 
