@@ -27,6 +27,7 @@ from routes.stats import build_stats_blueprint
 from routes.nt_connection import build_nt_connection_blueprint
 from routes.support import build_support_blueprint
 from routes.user_metadata import build_user_metadata_blueprint
+from routes.virtual_targets import build_virtual_targets_blueprint
 from services.import_pipeline import ImportPipeline
 from services.import_watchdog import TickHandler
 from services.integrity import run_integrity_diff
@@ -238,6 +239,7 @@ def create_app(
     app.register_blueprint(build_first_run_blueprint())
     app.register_blueprint(build_nt_connection_blueprint())
     app.register_blueprint(build_support_blueprint())
+    app.register_blueprint(build_virtual_targets_blueprint(config, services))
 
     services.scheduler.add_job(
         lambda: pipeline.scan_inbox(config.inbox_dir),
