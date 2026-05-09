@@ -402,3 +402,81 @@ def test_engine_trailing_n3_ladder_uses_tp2_configured_price():
     by_n = {o.target_n: o for o in out}
     assert by_n[2].status.value == "hit"
     assert by_n[3].status.value == "hit"
+
+
+def test_engine_session_end_window_complete_no_hit_yields_miss():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0], be_offset_pts=1.0)
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21015, lo=21013, c=21015),
+        _bar(7, o=21015, h=21015, lo=21013, c=21014),
+    ]
+    session_end = _EPOCH_INT + 8 * _BAR_SECS  # past the last bar
+    out = simulate(position, bars, settings, session_end=session_end)
+    assert out[0].status.value == "miss"
+
+
+def test_engine_session_end_no_phase2_bars_yields_pending():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0])
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+    ]
+    session_end = _EPOCH_INT + 120 * _BAR_SECS
+    out = simulate(position, bars, settings, session_end=session_end)
+    assert out[0].status.value == "pending"
+
+
+def test_engine_session_end_partial_phase2_bars_yields_incomplete():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(target_distances_pts=[20.0])
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21015, lo=21013, c=21015),
+    ]
+    session_end = _EPOCH_INT + 60 * _BAR_SECS
+    out = simulate(position, bars, settings, session_end=session_end)
+    assert out[0].status.value == "incomplete"
+
+
+def test_engine_until_be_stop_no_stop_no_hit_yields_pending():
+    position = _long_position(
+        entry_price=21000.0, exit_price=21010.0, entry_offset_min=0, exit_offset_min=5
+    )
+    settings = _settings(
+        target_distances_pts=[20.0],
+        be_offset_pts=1.0,
+        watch_window_mode=WatchWindowMode.UNTIL_BE_STOP,
+    )
+    bars = [
+        _bar(0, o=21000, h=21005, lo=20999, c=21003),
+        _bar(1, o=21003, h=21010, lo=21002, c=21010),
+        _bar(2, o=21010, h=21010, lo=21008, c=21010),
+        _bar(3, o=21010, h=21010, lo=21008, c=21010),
+        _bar(4, o=21010, h=21010, lo=21008, c=21010),
+        _bar(5, o=21010, h=21015, lo=21009, c=21014),
+        _bar(6, o=21014, h=21015, lo=21013, c=21015),
+    ]
+    out = simulate(position, bars, settings, session_end=None)
+    assert out[0].status.value == "pending"

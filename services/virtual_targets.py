@@ -91,6 +91,7 @@ def simulate(
     saw_any_phase2_bar = False
     window_completed = False
     be_active = False
+    last_bar_time: int | None = None
 
     for bar in bars:
         # Filter to entry .. session_end (or unbounded for until_be_stop)
@@ -104,6 +105,7 @@ def simulate(
             window_completed = True
             break
 
+        last_bar_time = bar.time
         phase = 1 if bar.time <= position.exit_time else 2
         if phase == 2:
             be_active = True
@@ -177,16 +179,37 @@ def simulate(
             window_completed = True
             break
 
-    # End-of-window finalization for clean-hit-only world.
-    for n, _tp in outcomes_template:
-        if states[n]["status"] is None:
-            if window_completed and saw_any_phase2_bar:
-                states[n]["status"] = OutcomeStatus.MISS
-                states[n]["miss_exit_price"] = ladder if be_active else be_level
-            elif saw_any_phase2_bar:
-                states[n]["status"] = OutcomeStatus.INCOMPLETE
-            else:
+    # If bars exhausted under SESSION_END mode and the last processed bar's
+    # slot reached session_end, the window is considered complete even though
+    # no bar triggered the explicit break.
+    if (
+        settings.watch_window_mode == WatchWindowMode.SESSION_END
+        and session_end is not None
+        and not window_completed
+        and last_bar_time is not None
+        and last_bar_time + _BAR_SECS >= session_end
+    ):
+        window_completed = True
+
+    # End-of-window finalization, mode-aware.
+    if settings.watch_window_mode == WatchWindowMode.UNTIL_BE_STOP:
+        # In this mode, only an explicit BE stop ends the window cleanly.
+        # If we reach here without one, outcomes are PENDING (waiting for
+        # more bars).
+        for n, _tp in outcomes_template:
+            if states[n]["status"] is None:
                 states[n]["status"] = OutcomeStatus.PENDING
+    else:
+        # SESSION_END
+        for n, _tp in outcomes_template:
+            if states[n]["status"] is None:
+                if window_completed and saw_any_phase2_bar:
+                    states[n]["status"] = OutcomeStatus.MISS
+                    states[n]["miss_exit_price"] = ladder if be_active else be_level
+                elif saw_any_phase2_bar:
+                    states[n]["status"] = OutcomeStatus.INCOMPLETE
+                else:
+                    states[n]["status"] = OutcomeStatus.PENDING
 
     return [
         _make_outcome(
