@@ -200,6 +200,171 @@ def build_virtual_targets_blueprint(config: Config, services) -> Blueprint:
             conn.close()
         return "", 204
 
+    @bp.get("/virtual-targets/stats")
+    def stats():
+        from db import connect
+
+        instrument = request.args.get("instrument")
+        account = request.args.get("account", "*")
+        from_iso = request.args.get("from")
+        to_iso = request.args.get("to")
+        side = request.args.get("side")
+        min_target_n = int(request.args.get("min_target_n", "2"))
+
+        # Look up settings for the policy + per-target distances
+        settings = (
+            get_settings(db_path, account=account, instrument=instrument) if instrument else None
+        )
+        policy_value = settings.ambiguous_policy.value if settings else "conservative"
+
+        conn = connect(db_path)
+        try:
+            sql = (
+                "SELECT o.*, ovr.resolved_as AS override_resolved_as "
+                "FROM target_outcomes o "
+                "LEFT JOIN virtual_target_overrides ovr "
+                "  ON ovr.account=o.account AND ovr.instrument=o.instrument "
+                "  AND ovr.entry_execution_id=o.entry_execution_id "
+                "  AND ovr.target_n=o.target_n "
+                "WHERE 1=1"
+            )
+            params: list = []
+            if instrument:
+                sql += " AND o.instrument=?"
+                params.append(instrument)
+            if account:
+                sql += " AND o.account=?"
+                params.append(account)
+            if min_target_n:
+                sql += " AND o.target_n >= ?"
+                params.append(min_target_n)
+            rows = conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+
+        # Resolve entry prices once per position rather than once per row.
+        entry_prices: dict[str, float] = {}
+        if instrument:
+            for p in _build_positions_for(db_path, account, instrument):
+                entry_prices[p.entry_execution_id] = p.entry_price
+
+        # Aggregate per target_n
+        by_n: dict[int, dict] = {}
+        seen_positions: set[str] = set()
+        for r in rows:
+            # Optional side filter — applied in-memory since `side` lives
+            # on positions, not target_outcomes.
+            if side:
+                p = next(
+                    (
+                        pp
+                        for pp in _build_positions_for(db_path, r["account"], r["instrument"])
+                        if pp.entry_execution_id == r["entry_execution_id"]
+                    ),
+                    None,
+                )
+                if p is None or p.side != side:
+                    continue
+            # Optional date range filter on entry_time — also requires a position
+            if from_iso or to_iso:
+                from datetime import datetime as _dt
+
+                p = next(
+                    (
+                        pp
+                        for pp in _build_positions_for(db_path, r["account"], r["instrument"])
+                        if pp.entry_execution_id == r["entry_execution_id"]
+                    ),
+                    None,
+                )
+                if p is None:
+                    continue
+                if from_iso:
+                    start_ts = int(_dt.fromisoformat(from_iso).timestamp())
+                    if p.entry_time < start_ts:
+                        continue
+                if to_iso:
+                    end_ts = int(_dt.fromisoformat(to_iso).timestamp())
+                    if p.entry_time > end_ts:
+                        continue
+
+            n = r["target_n"]
+            seen_positions.add(r["entry_execution_id"])
+            entry_price = entry_prices.get(r["entry_execution_id"], 0.0)
+            d = by_n.setdefault(
+                n,
+                {
+                    "target_n": n,
+                    "target_price_distance_pts": abs(r["target_price"] - entry_price),
+                    "n": 0,
+                    "hit": 0,
+                    "miss": 0,
+                    "ambiguous": 0,
+                    "pending": 0,
+                    "incomplete": 0,
+                    "skipped": 0,
+                    "applied_hit": 0,
+                    "applied_miss": 0,
+                    "total_runner_pnl_dollars": 0.0,
+                },
+            )
+            d["n"] += 1
+            status = r["status"]
+            d[status] = d.get(status, 0) + 1
+
+            applied = _apply_policy(status, policy_value, r["override_resolved_as"])
+            if applied == "hit":
+                d["applied_hit"] += 1
+                d["total_runner_pnl_dollars"] += r["runner_pnl_if_hit"]
+            elif applied == "miss":
+                d["applied_miss"] += 1
+                d["total_runner_pnl_dollars"] += r["runner_pnl_if_miss"]
+            # ambiguous (when policy=exclude) and pending/incomplete/skipped contribute 0
+
+        for d in by_n.values():
+            denom = d["applied_hit"] + d["applied_miss"]
+            d["hit_rate"] = (d["applied_hit"] / denom) if denom else 0.0
+            d["avg_runner_pnl_per_trade"] = d["total_runner_pnl_dollars"] / denom if denom else 0.0
+
+        return jsonify(
+            {
+                "instrument": instrument,
+                "account": account,
+                "n_positions": len(seen_positions),
+                "n_targets": sum(d["n"] for d in by_n.values()),
+                "policy_in_effect": policy_value,
+                "by_target": sorted(by_n.values(), key=lambda d: d["target_n"]),
+                "stale_count": 0,
+            }
+        )
+
+    @bp.get("/virtual-targets/needs-review")
+    def needs_review():
+        from db import connect
+
+        instrument = request.args.get("instrument")
+        conn = connect(db_path)
+        try:
+            sql = (
+                "SELECT o.account, o.instrument, o.entry_execution_id, "
+                "  o.target_n, o.hit_time "
+                "FROM target_outcomes o "
+                "LEFT JOIN virtual_target_overrides ovr "
+                "  ON ovr.account=o.account AND ovr.instrument=o.instrument "
+                "  AND ovr.entry_execution_id=o.entry_execution_id "
+                "  AND ovr.target_n=o.target_n "
+                "WHERE o.status='ambiguous' AND ovr.id IS NULL"
+            )
+            params: list = []
+            if instrument:
+                sql += " AND o.instrument=?"
+                params.append(instrument)
+            sql += " ORDER BY o.hit_time DESC LIMIT 200"
+            rows = conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+        return jsonify({"items": [dict(r) for r in rows]})
+
     return bp
 
 

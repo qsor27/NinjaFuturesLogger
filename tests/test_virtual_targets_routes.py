@@ -302,3 +302,132 @@ def test_post_override_404_when_target_n_unknown(client):
         json={"resolved_as": "hit"},
     )
     assert resp.status_code == 404
+
+
+def test_stats_returns_per_target_aggregates_for_hit(client):
+    c, db = client
+    _seed_for_hit_outcome(db)
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["instrument"] == "MNQ"
+    assert body["n_positions"] >= 1
+    assert len(body["by_target"]) == 1
+    bt = body["by_target"][0]
+    assert bt["target_n"] == 2
+    assert bt["hit"] == 1
+    assert bt["miss"] == 0
+    assert bt["applied_hit"] == 1
+    assert bt["applied_miss"] == 0
+    assert bt["hit_rate"] == pytest.approx(1.0)
+
+
+def test_stats_conservative_policy_counts_ambiguous_as_miss(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)  # default policy = conservative
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    bt = resp.get_json()["by_target"][0]
+    assert bt["ambiguous"] == 1
+    assert bt["applied_hit"] == 0
+    assert bt["applied_miss"] == 1
+
+
+def test_stats_override_beats_policy(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "hit"},
+    )
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    bt = resp.get_json()["by_target"][0]
+    # Conservative policy says miss, but override flips to hit
+    assert bt["applied_hit"] == 1
+    assert bt["applied_miss"] == 0
+
+
+def test_stats_optimistic_policy_counts_ambiguous_as_hit(client):
+    c, db = client
+    # Seed ambiguous with optimistic policy
+    from db import connect
+    from models.virtual_target import (
+        AmbiguousPolicy,
+        TrailingMode,
+        VirtualTargetSettings,
+        WatchWindowMode,
+    )
+    from services.virtual_targets_config import upsert_settings
+    from services.virtual_targets_db import run_simulation_for_position
+
+    conn = connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO executions (nt_execution_id, account, instrument, "
+            "  timestamp, side, original_action, quantity, price, commission, "
+            "  entry_exit, position_after, source_order_id, source_filename, "
+            "  imported_at) VALUES "
+            "  ('exec-entry','*','MNQ',?,'Buy','Buy',1,21000.0,0.5,'Entry',NULL,NULL,'t.csv',?), "
+            "  ('exec-exit','*','MNQ',?,'Sell','Sell',1,21010.0,0.5,'Exit',NULL,NULL,'t.csv',?)",
+            (_EPOCH_INT, _EPOCH_INT, _EPOCH_INT + 5 * 60, _EPOCH_INT),
+        )
+        for i, (h, lo) in enumerate(
+            [
+                (21005, 20999),
+                (21010, 21002),
+                (21010, 21008),
+                (21010, 21008),
+                (21010, 21008),
+                (21015, 21009),
+                (21021, 21000),  # tie
+            ]
+        ):
+            t = _EPOCH_INT + i * 60
+            conn.execute(
+                "INSERT INTO bars (instrument, timeframe, time, open, high, low, "
+                "  close, volume, source, fetched_at) "
+                "VALUES ('MNQ', '1m', ?, ?, ?, ?, ?, 0, 'test', ?)",
+                (t, 21000.0 + i, h, lo, 21000.0 + i, _EPOCH_INT),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    upsert_settings(
+        db,
+        VirtualTargetSettings(
+            account="*",
+            instrument="MNQ",
+            enabled=True,
+            target_distances_pts=[20.0],
+            be_offset_pts=1.0,
+            watch_window_mode=WatchWindowMode.SESSION_END,
+            trailing_mode=TrailingMode.NONE,
+            ambiguous_policy=AmbiguousPolicy.OPTIMISTIC,
+            runner_contracts=1.0,
+            runner_commission_per_side=0.5,
+            settings_revision=1,
+        ),
+    )
+    run_simulation_for_position(db, account="*", instrument="MNQ", entry_execution_id="exec-entry")
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    bt = resp.get_json()["by_target"][0]
+    assert bt["ambiguous"] == 1
+    assert bt["applied_hit"] == 1
+    assert bt["applied_miss"] == 0
+
+
+def test_needs_review_lists_ambiguous_without_override(client):
+    c, db = client
+    _seed_for_ambiguous_outcome(db)
+    resp = c.get("/api/virtual-targets/needs-review?instrument=MNQ")
+    assert resp.status_code == 200
+    items = resp.get_json()["items"]
+    assert len(items) == 1
+    assert items[0]["entry_execution_id"] == "exec-entry"
+    assert items[0]["target_n"] == 2
+
+    c.post(
+        "/api/positions/%2A/MNQ/exec-entry/virtual-targets/2/override",
+        json={"resolved_as": "miss"},
+    )
+    resp = c.get("/api/virtual-targets/needs-review?instrument=MNQ")
+    assert resp.get_json()["items"] == []
