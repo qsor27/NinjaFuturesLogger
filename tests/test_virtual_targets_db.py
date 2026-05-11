@@ -268,6 +268,88 @@ def test_on_bars_arrived_requeues_pending_for_overlapping_window(tmp_path):
     assert rows[0].status == OutcomeStatus.HIT
 
 
+def test_on_bars_arrived_with_wildcard_account_iterates_real_accounts(tmp_path):
+    """When called with account='*', re-runs simulations for every real account
+    with pending outcomes on the instrument. Combined with the wildcard
+    settings fallback, real-account positions get simulated against '*' settings."""
+    from services.virtual_targets_db import run_simulation_for_position
+
+    p = tmp_path / "t.db"
+    conn = connect(p)
+    try:
+        run_migrations(conn, Path("migrations"))
+        # Seed two positions on different real accounts (entry + exit each)
+        for acct in ("Sim101", "Live"):
+            conn.execute(
+                "INSERT INTO executions (nt_execution_id, account, instrument, timestamp, "
+                "  side, original_action, quantity, price, commission, entry_exit, "
+                "  position_after, source_order_id, source_filename, imported_at) "
+                "VALUES (?, ?, 'MNQ', ?, 'Buy', 'Buy', 1, 21000.0, 0.5, 'Entry', "
+                "  NULL, NULL, 't', ?)",
+                (f"{acct}-entry", acct, _EPOCH_INT, _EPOCH_INT),
+            )
+            conn.execute(
+                "INSERT INTO executions (nt_execution_id, account, instrument, timestamp, "
+                "  side, original_action, quantity, price, commission, entry_exit, "
+                "  position_after, source_order_id, source_filename, imported_at) "
+                "VALUES (?, ?, 'MNQ', ?, 'Sell', 'Sell', 1, 21010.0, 0.5, 'Exit', "
+                "  NULL, NULL, 't', ?)",
+                (f"{acct}-exit", acct, _EPOCH_INT + 5 * 60, _EPOCH_INT),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Settings stored under '*' only — catch-all
+    upsert_settings(p, _settings(account="*"))
+
+    # Run initial simulations per real account; no bars yet → PENDING outcomes
+    for acct in ("Sim101", "Live"):
+        run_simulation_for_position(
+            p, account=acct, instrument="MNQ", entry_execution_id=f"{acct}-entry"
+        )
+    for acct in ("Sim101", "Live"):
+        rows = list_outcomes_for_position(
+            p, account=acct, instrument="MNQ", entry_execution_id=f"{acct}-entry"
+        )
+        assert len(rows) == 1
+        assert rows[0].status == OutcomeStatus.PENDING, f"{acct}: {rows[0].status}"
+
+    # Now seed bars that produce a hit on the 20-point target
+    conn = connect(p)
+    try:
+        _seed_bars(
+            conn,
+            [
+                (21005, 20999),
+                (21010, 21002),
+                (21010, 21008),
+                (21010, 21008),
+                (21010, 21008),
+                (21015, 21009),
+                (21021, 21013),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Wildcard call: orchestrator should iterate both real accounts
+    on_bars_arrived(
+        p,
+        account="*",
+        instrument="MNQ",
+        window_start=_EPOCH_INT,
+        window_end=_EPOCH_INT + 10 * 60,
+    )
+
+    for acct in ("Sim101", "Live"):
+        rows = list_outcomes_for_position(
+            p, account=acct, instrument="MNQ", entry_execution_id=f"{acct}-entry"
+        )
+        assert rows[0].status == OutcomeStatus.HIT, f"{acct}: {rows[0].status}"
+
+
 def test_rollback_via_pipeline_cascades_to_outcomes_and_overrides(db):
     """Rolling back executions via ImportPipeline.rollback also deletes
     target_outcomes and virtual_target_overrides for those executions, atomically."""

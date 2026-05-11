@@ -36,12 +36,27 @@ def _row_to_settings(row) -> VirtualTargetSettings:
 
 
 def get_settings(db_path: Path, *, account: str, instrument: str) -> VirtualTargetSettings | None:
+    """Look up settings with wildcard fallback semantics.
+
+    1. Exact match on (account, instrument) wins.
+    2. If account != "*" and no exact row, fall back to ("*", instrument).
+       The returned model has its `account` field substituted with the
+       requested real account so downstream code sees consistent identity.
+    3. Otherwise None.
+    """
     conn = connect(db_path)
     try:
         row = conn.execute(
             "SELECT * FROM virtual_target_settings WHERE account=? AND instrument=?",
             (account, instrument),
         ).fetchone()
+        if row is None and account != "*":
+            row = conn.execute(
+                "SELECT * FROM virtual_target_settings WHERE account=? AND instrument=?",
+                ("*", instrument),
+            ).fetchone()
+            if row is not None:
+                return _row_to_settings(row).model_copy(update={"account": account})
     finally:
         conn.close()
     return _row_to_settings(row) if row else None

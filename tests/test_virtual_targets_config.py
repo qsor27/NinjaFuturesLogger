@@ -79,3 +79,22 @@ def test_delete_removes_row(db):
     upsert_settings(db, _s())
     delete_settings(db, account="*", instrument="MNQ")
     assert get_settings(db, account="*", instrument="MNQ") is None
+
+
+def test_get_settings_falls_back_to_wildcard(db):
+    upsert_settings(db, _s(account="*"))
+    # Lookup with a real account should fall back to the * row
+    out = get_settings(db, account="Sim101", instrument="MNQ")
+    assert out is not None
+    assert out.account == "Sim101"  # account substituted for caller consistency
+    assert out.target_distances_pts == [20.0, 35.0]
+
+
+def test_get_settings_real_account_beats_wildcard(db):
+    upsert_settings(db, _s(account="*", target_distances_pts=[10.0]))
+    upsert_settings(db, _s(account="Sim101", target_distances_pts=[20.0, 35.0]))
+    out = get_settings(db, account="Sim101", instrument="MNQ")
+    assert out.target_distances_pts == [20.0, 35.0]
+    out2 = get_settings(db, account="Other", instrument="MNQ")
+    assert out2.target_distances_pts == [10.0]
+    assert out2.account == "Other"

@@ -243,14 +243,28 @@ def _row_to_outcome(row) -> TargetOutcome:
 
 
 def mark_outcomes_stale(db_path: Path, *, account: str, instrument: str) -> int:
+    """Flip outcomes to PENDING for an instrument.
+
+    When account == "*" (catch-all), the account filter is dropped so all
+    real-account outcomes for the instrument are marked stale. Otherwise
+    only the matching account's rows are affected.
+    """
     conn = connect(db_path)
     try:
-        cur = conn.execute(
-            "UPDATE target_outcomes SET status='pending', "
-            "  hit_phase=NULL, hit_time=NULL "
-            "WHERE account=? AND instrument=?",
-            (account, instrument),
-        )
+        if account == "*":
+            cur = conn.execute(
+                "UPDATE target_outcomes SET status='pending', "
+                "  hit_phase=NULL, hit_time=NULL "
+                "WHERE instrument=?",
+                (instrument,),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE target_outcomes SET status='pending', "
+                "  hit_phase=NULL, hit_time=NULL "
+                "WHERE account=? AND instrument=?",
+                (account, instrument),
+            )
         conn.commit()
         return cur.rowcount
     finally:
@@ -316,21 +330,31 @@ def on_bars_arrived(
     )
     conn = connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT DISTINCT entry_execution_id FROM target_outcomes "
-            "WHERE account=? AND instrument=? AND status IN ('pending','incomplete')",
-            (account, instrument),
-        ).fetchall()
+        if account == "*":
+            # Iterate across all real accounts that have pending/incomplete
+            # outcomes for this instrument.
+            rows = conn.execute(
+                "SELECT DISTINCT account, entry_execution_id FROM target_outcomes "
+                "WHERE instrument=? AND status IN ('pending','incomplete')",
+                (instrument,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT DISTINCT account, entry_execution_id FROM target_outcomes "
+                "WHERE account=? AND instrument=? AND status IN ('pending','incomplete')",
+                (account, instrument),
+            ).fetchall()
     finally:
         conn.close()
 
     futures: list = []
     for r in rows:
         eid = r["entry_execution_id"]
+        acct = r["account"]
         if executor is None:
             run_simulation_for_position(
                 db_path,
-                account=account,
+                account=acct,
                 instrument=instrument,
                 entry_execution_id=eid,
             )
@@ -340,7 +364,7 @@ def on_bars_arrived(
                 enqueue_simulation(
                     executor,
                     db_path,
-                    account=account,
+                    account=acct,
                     instrument=instrument,
                     entry_execution_id=eid,
                 )

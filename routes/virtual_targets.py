@@ -232,7 +232,7 @@ def build_virtual_targets_blueprint(config: Config, services) -> Blueprint:
             if instrument:
                 sql += " AND o.instrument=?"
                 params.append(instrument)
-            if account:
+            if account and account != "*":
                 sql += " AND o.account=?"
                 params.append(account)
             if min_target_n:
@@ -385,8 +385,35 @@ def _settings_to_dict(s: VirtualTargetSettings) -> dict:
 
 
 def _requeue_closed_positions(db_path: Path, executor, *, account: str, instrument: str) -> int:
-    """Build positions for (account, instrument) and enqueue simulation for
-    every closed one. Returns count enqueued."""
+    """Enqueue simulation for every closed position matching the scope.
+
+    When account == "*", iterate across every distinct real account that has
+    executions for this instrument. Otherwise re-queue only the given account.
+    Returns total count enqueued across all accounts.
+    """
+    from db import connect
+
+    if account == "*":
+        conn = connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT account FROM executions WHERE instrument=?",
+                (instrument,),
+            ).fetchall()
+        finally:
+            conn.close()
+        real_accounts = [r["account"] for r in rows]
+    else:
+        real_accounts = [account]
+
+    total = 0
+    for acct in real_accounts:
+        total += _requeue_for_real_account(db_path, executor, acct, instrument)
+    return total
+
+
+def _requeue_for_real_account(db_path: Path, executor, account: str, instrument: str) -> int:
+    """Build positions for one real (account, instrument) and enqueue every closed one."""
     from db import connect
 
     conn = connect(db_path)
