@@ -25,6 +25,8 @@ const ENTRY_KEY = `${account}/${instrument}/${entryExecutionId}`;
 const DETAIL_URL = `/api/positions/${encodeURIComponent(account)}/${encodeURIComponent(instrument)}/${encodeURIComponent(entryExecutionId)}`;
 const EXECUTIONS_URL = `${DETAIL_URL}/executions`;
 const MFE_MAE_URL = `${DETAIL_URL}/mfe-mae`;
+const VT_URL = `${DETAIL_URL}/virtual-targets`;
+const VT_SETTINGS_URL = `/api/virtual-targets/settings/${encodeURIComponent("*")}/${encodeURIComponent(instrument)}`;
 
 const COVERAGE_DISPLAY_THRESHOLD = 0.8;
 
@@ -321,6 +323,157 @@ document.addEventListener("chart:execution-clicked", (ev) => {
   if (id) flashRow(id);
 });
 
+async function loadVirtualTargets(chart) {
+  const root = document.getElementById("virtual-targets-panel");
+  if (!root) return;
+  try {
+    // Fetch outcomes + settings in parallel. The settings call gives us
+    // be_offset_pts so we can draw the BE price line; if it 404s (feature
+    // disabled / no settings), we skip the BE line.
+    const [outcomesRes, settingsRes] = await Promise.all([
+      fetch(VT_URL),
+      fetch(VT_SETTINGS_URL),
+    ]);
+    if (outcomesRes.status === 404) {
+      root.style.display = "none";
+      return;
+    }
+    if (!outcomesRes.ok) {
+      root.innerHTML = `<div class="card-body" style="padding:12px;color:var(--text-secondary);">Virtual targets unavailable.</div>`;
+      return;
+    }
+    const body = await outcomesRes.json();
+    let settings = null;
+    if (settingsRes.ok) {
+      const sj = await settingsRes.json();
+      settings = sj.settings || null;
+    }
+    renderVirtualTargetsPanel(root, body, settings, chart);
+  } catch (e) {
+    root.innerHTML = `<div class="card-body" style="padding:12px;color:var(--text-secondary);">Virtual targets error: ${e.message}</div>`;
+  }
+}
+
+function renderVirtualTargetsPanel(root, body, settings, chart) {
+  const { position, outcomes } = body;
+  // Restore display in case a previous render hid the panel.
+  root.style.display = "";
+  // Build chart overlay payload
+  const entry = position.entry_price;
+  const targets = outcomes.map((o) => ({
+    target_n: o.target_n,
+    target_price: o.target_price,
+  }));
+  const hits = outcomes
+    .filter((o) => o.applied_status === "hit" && o.hit_time)
+    .map((o) => ({
+      target_n: o.target_n,
+      hit_time_unix: Math.floor(new Date(o.hit_time).getTime() / 1000),
+      phase: o.hit_phase,
+    }));
+
+  // Compute BE level from settings.be_offset_pts when available. Long
+  // positions move BE above entry by the offset; Short positions below.
+  // Without settings, we fall back to entry (effectively hiding the BE line
+  // visually since it overlaps "Entry"); pass null to omit it entirely.
+  let beLevel = null;
+  if (settings && typeof settings.be_offset_pts === "number") {
+    const offset = settings.be_offset_pts;
+    beLevel = position.side === "Long" ? entry + offset : entry - offset;
+  }
+
+  if (chart && typeof chart.setVirtualTargetOverlay === "function") {
+    chart.setVirtualTargetOverlay({
+      entry_price: entry,
+      be_level: beLevel,
+      targets,
+      hits,
+    });
+  }
+
+  // Render the panel
+  root.innerHTML = `
+    <header class="card-header" style="padding:8px 12px;font-weight:600;"><span class="card-title">Virtual Targets</span></header>
+    <div class="card-body" style="padding: 12px;">
+      <table style="width:100%;">
+        <thead><tr><th style="text-align:left;">n</th><th style="text-align:left;">Distance</th><th style="text-align:left;">Status</th><th style="text-align:left;">Runner $</th><th></th></tr></thead>
+        <tbody data-vt-tbody></tbody>
+      </table>
+    </div>
+  `;
+  const tbody = root.querySelector("[data-vt-tbody]");
+  for (const o of outcomes) {
+    tbody.appendChild(renderVtRow(position, o));
+  }
+}
+
+function renderVtRow(position, o) {
+  const tr = document.createElement("tr");
+  const dist = Math.abs(o.target_price - position.entry_price);
+  const rawDollars = o.applied_status === "hit" ? o.runner_pnl_if_hit : o.runner_pnl_if_miss;
+  const dollars = typeof rawDollars === "number" ? rawDollars : 0;
+  const chipColor =
+    {
+      hit: "#10b981",
+      miss: "#fda4af",
+      ambiguous: "#fbbf24",
+      pending: "#94a3b8",
+      incomplete: "#94a3b8",
+      skipped: "#475569",
+    }[o.applied_status] || "#94a3b8";
+  tr.innerHTML = `
+    <td>${o.target_n}</td>
+    <td>+${dist.toFixed(1)} pt</td>
+    <td><span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;color:#fff;background:${chipColor};">${o.applied_status}</span></td>
+    <td class="${dollars >= 0 ? "pnl-pos" : "pnl-neg"}">$${dollars.toFixed(2)}</td>
+    <td data-actions></td>
+  `;
+  const actions = tr.querySelector("[data-actions]");
+  if (o.status === "ambiguous") {
+    if (o.override) {
+      const span = document.createElement("span");
+      span.style.fontSize = "12px";
+      span.style.color = "var(--text-secondary)";
+      span.textContent = `Resolved: ${o.override.resolved_as}`;
+      const clear = document.createElement("button");
+      clear.textContent = "Clear";
+      clear.style.marginLeft = "8px";
+      clear.addEventListener("click", () => clearVtOverride(position, o.target_n));
+      actions.appendChild(span);
+      actions.appendChild(clear);
+    } else {
+      const hitBtn = document.createElement("button");
+      hitBtn.textContent = "Resolve as hit";
+      hitBtn.addEventListener("click", () => setVtOverride(position, o.target_n, "hit"));
+      const missBtn = document.createElement("button");
+      missBtn.textContent = "Resolve as miss";
+      missBtn.style.marginLeft = "6px";
+      missBtn.addEventListener("click", () => setVtOverride(position, o.target_n, "miss"));
+      actions.appendChild(hitBtn);
+      actions.appendChild(missBtn);
+    }
+  }
+  return tr;
+}
+
+async function setVtOverride(position, target_n, resolved_as) {
+  const url = `/api/positions/${encodeURIComponent(position.account)}/${encodeURIComponent(position.instrument)}/${encodeURIComponent(position.entry_execution_id)}/virtual-targets/${target_n}/override`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resolved_as }),
+  });
+  if (res.ok) location.reload();
+  else alert("Override failed: " + res.status);
+}
+
+async function clearVtOverride(position, target_n) {
+  const url = `/api/positions/${encodeURIComponent(position.account)}/${encodeURIComponent(position.instrument)}/${encodeURIComponent(position.entry_execution_id)}/virtual-targets/${target_n}/override`;
+  const res = await fetch(url, { method: "DELETE" });
+  if (res.ok) location.reload();
+  else alert("Clear failed: " + res.status);
+}
+
 deleteBtn.addEventListener("click", async () => {
   const detail = await fetchJSON(DETAIL_URL);
   const realIds = [...new Set(detail.position.execution_ids.map(stripSuffix))];
@@ -359,6 +512,14 @@ deleteBtn.addEventListener("click", async () => {
     priceChartPromise.catch((e) => {
       console.error("PriceChart failed to init", e);
     });
+
+    // Load the virtual-targets overlay + outcomes panel once the chart is
+    // mounted. We pass the resolved chart instance so the overlay can draw
+    // its price lines and hit markers on the candlestick series. If the
+    // chart fails to init we still render the panel (no overlay).
+    priceChartPromise
+      .then((chart) => loadVirtualTargets(chart))
+      .catch(() => loadVirtualTargets(null));
   } catch (e) {
     setText(title, `Error loading ${ENTRY_KEY}: ${e.message}`);
   }

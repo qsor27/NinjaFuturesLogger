@@ -541,6 +541,7 @@ export class PriceChart {
 
     // Markers
     const lwMarkers = buildMarkersFromApi(this.markers);
+    this._markers = lwMarkers;
     this.candleSeries.setMarkers(lwMarkers);
 
     // Price lines
@@ -653,14 +654,20 @@ export class PriceChart {
 
   _flashMarker(marker) {
     // We re-set markers with a gold-colored override on the matching one,
-    // then revert after 2 seconds.
-    const flashed = buildMarkersFromApi(this.markers).map((lwm) =>
+    // then revert after 2 seconds. Preserve any VT hit markers across the
+    // flash so the overlay doesn't disappear briefly.
+    const baseMarkers = buildMarkersFromApi(this.markers);
+    const vtMarkers = this._vtMarkers || [];
+    const flashed = baseMarkers.map((lwm) =>
       lwm.id === marker.label ? { ...lwm, color: COLORS.flash } : lwm,
     );
-    this.candleSeries.setMarkers(flashed);
+    this.candleSeries.setMarkers([...flashed, ...vtMarkers]);
     setTimeout(() => {
       if (this.candleSeries) {
-        this.candleSeries.setMarkers(buildMarkersFromApi(this.markers));
+        const restored = buildMarkersFromApi(this.markers);
+        this._markers = restored;
+        const stillVt = this._vtMarkers || [];
+        this.candleSeries.setMarkers([...restored, ...stillVt]);
       }
     }, 2000);
   }
@@ -791,6 +798,98 @@ export class PriceChart {
     }
   }
 
+  // --- virtual target overlay ---
+
+  /**
+   * Draw a virtual-targets overlay on top of the chart:
+   *   - one solid grey "Entry" price line
+   *   - one dashed pink "BE" price line (omitted if be_level is null)
+   *   - one dotted green line per target
+   *   - "arrowDown" markers above bars for each TP hit, layered on top of the
+   *     existing per-execution markers
+   *
+   * Calling this method again replaces any previous overlay. Safe to call
+   * before the chart series exists (it no-ops).
+   */
+  setVirtualTargetOverlay({ entry_price, be_level, targets, hits }) {
+    this.clearVirtualTargetOverlay();
+    if (!this.candleSeries) return;
+    this._vtPriceLines = [];
+
+    // Entry line (solid)
+    this._vtPriceLines.push(
+      this.candleSeries.createPriceLine({
+        price: entry_price,
+        color: "#888",
+        lineWidth: 1,
+        lineStyle: 0, // Solid
+        axisLabelVisible: true,
+        title: "Entry",
+      }),
+    );
+
+    // BE line (dashed) — only if we have a level distinct from entry
+    if (be_level !== null && be_level !== undefined) {
+      this._vtPriceLines.push(
+        this.candleSeries.createPriceLine({
+          price: be_level,
+          color: "#fda4af",
+          lineWidth: 1,
+          lineStyle: 2, // Dashed
+          axisLabelVisible: true,
+          title: "BE",
+        }),
+      );
+    }
+
+    // Per-target lines (dotted)
+    for (const t of targets || []) {
+      this._vtPriceLines.push(
+        this.candleSeries.createPriceLine({
+          price: t.target_price,
+          color: "#6ee7b7",
+          lineWidth: 1,
+          lineStyle: 3, // Dotted
+          axisLabelVisible: true,
+          title: `TP${t.target_n} +${Math.abs(t.target_price - entry_price).toFixed(1)}`,
+        }),
+      );
+    }
+
+    // Hit markers — layer on top of any existing markers.
+    if (hits && hits.length) {
+      const existing = this._markers || [];
+      const hitMarkers = hits.map((h) => ({
+        time: h.hit_time_unix,
+        position: "aboveBar",
+        color: h.phase === 2 ? "#10b981" : "#a7f3d0",
+        shape: "arrowDown",
+        text: `TP${h.target_n}`,
+      }));
+      this.candleSeries.setMarkers([...existing, ...hitMarkers]);
+      this._vtMarkers = hitMarkers;
+    }
+  }
+
+  clearVirtualTargetOverlay() {
+    if (this._vtPriceLines && this.candleSeries) {
+      for (const line of this._vtPriceLines) {
+        try {
+          this.candleSeries.removePriceLine(line);
+        } catch (_) {
+          /* already gone */
+        }
+      }
+    }
+    this._vtPriceLines = null;
+    if (this._vtMarkers && this.candleSeries) {
+      // Revert markers to just the original (non-VT) set.
+      const existing = this._markers || [];
+      this.candleSeries.setMarkers(existing);
+    }
+    this._vtMarkers = null;
+  }
+
   _teardownChart() {
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -803,6 +902,9 @@ export class PriceChart {
       this.volumeSeries = null;
       this.priceLines = [];
       this.excursionLines = [];
+      this._vtPriceLines = null;
+      this._vtMarkers = null;
+      this._markers = null;
     }
   }
 }
