@@ -58,4 +58,12 @@ def build_pages_blueprint() -> Blueprint:
     def system_health_page():
         return render_template("system_health.html")
 
+    @bp.get("/settings/virtual-targets")
+    def settings_virtual_targets_page():
+        return render_template("settings_virtual_targets.html")
+
+    @bp.get("/stats/target-analysis")
+    def target_analysis_page():
+        return render_template("target_analysis.html")
+
     return bp
