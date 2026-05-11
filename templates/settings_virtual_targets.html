@@ -1,2 +1,25 @@
 {% extends "base.html" %}
-{% block content %}<h1>TP Simulations</h1><p>Coming next.</p>{% endblock %}
+{% block content %}
+<div class="settings-shell" id="vt-root">
+  <div class="settings-page-header">
+    <h1>Settings</h1>
+  </div>
+  <nav class="settings-tabs">
+    <a href="/settings/instruments" class="settings-tab">Instruments</a>
+    <a href="/settings/chart" class="settings-tab">Chart Defaults</a>
+    <a href="/settings/custom-fields" class="settings-tab">Custom Fields</a>
+    <a href="/settings/virtual-targets" class="settings-tab active">TP Simulations</a>
+  </nav>
+
+  <div class="info-banner">
+    Per-instrument virtual profit targets. After your real exit, the app simulates
+    holding a runner with a break-even stop, then tracks whether your virtual
+    higher targets would have hit. Toggle <strong>Enabled</strong> per instrument
+    to start tracking. Edit settings to re-queue simulation across that instrument's
+    historical positions.
+  </div>
+
+  <div id="vt-cards"></div>
+</div>
+<script src="{{ url_for('static', filename='js/settings_virtual_targets.js') }}" type="module" defer></script>
+{% endblock %}
