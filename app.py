@@ -216,6 +216,7 @@ def create_app(
     app.config["FTL_OHLC_JOBS"] = ohlc_jobs
     app.config["FTL_OHLC_POOL"] = services.pool
     app.config["FTL_OHLC_TOKEN_BUCKET"] = token_bucket
+    app.config["FTL_OHLC_FETCH_FN"] = _fetch
 
     @app.context_processor
     def _inject_template_globals() -> dict[str, str]:

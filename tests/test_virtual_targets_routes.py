@@ -473,3 +473,65 @@ def test_stats_stale_count_reflects_revision_lag(client):
 
     resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
     assert resp.get_json()["stale_count"] == 1
+
+
+def test_put_settings_enqueues_ohlc_fetch_per_position(client):
+    """When settings PUT triggers re-queue, the route also submits OHLC
+    fetches for each closed position's window."""
+    c, db = client
+    # Seed one closed position WITH bars + run a sim (gives us a row to re-queue).
+    _seed_for_hit_outcome(db)
+    # Wipe bars + outcomes so we can verify the fetch is enqueued on next PUT
+    # (and the simulation has nothing to read).
+    from db import connect
+
+    conn = connect(db)
+    try:
+        conn.execute("DELETE FROM bars")
+        conn.execute("DELETE FROM target_outcomes")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Capture fetch calls via a fake fetcher patched into app.config.
+    calls = []
+
+    def fake_fetch(*, db_path, instrument, timeframe, start, end, trigger):
+        calls.append(
+            {
+                "instrument": instrument,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "trigger": trigger,
+            }
+        )
+
+    c.application.config["FTL_OHLC_FETCH_FN"] = fake_fetch
+
+    # PUT settings — triggers re-queue
+    payload = {
+        "account": "*",
+        "instrument": "MNQ",
+        "enabled": True,
+        "target_distances_pts": [20.0],
+        "be_offset_pts": 1.0,
+        "watch_window_mode": "session_end",
+        "trailing_mode": "none",
+        "ambiguous_policy": "conservative",
+        "runner_contracts": 1.0,
+        "runner_commission_per_side": 0.5,
+        "settings_revision": 1,
+    }
+    resp = c.put("/api/virtual-targets/settings/%2A/MNQ", json=payload)
+    assert resp.status_code == 200
+
+    # Drain the pool to let the submitted fetch task run
+    services = c.application.config["BACKGROUND_SERVICES"]
+    services.pool.shutdown(wait=True)
+
+    # At least one fetch should have been enqueued for our position
+    assert len(calls) >= 1, f"no fetch calls captured: {calls}"
+    found = [c_ for c_ in calls if c_["instrument"] == "MNQ" and c_["timeframe"] == "1m"]
+    assert len(found) >= 1
+    assert found[0]["trigger"] == "virtual_targets"

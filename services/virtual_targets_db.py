@@ -81,7 +81,7 @@ def run_simulation_for_position(
     session_end: int | None = None
     if settings.enabled and position.exit_time is not None:
         session_end = (
-            _compute_session_end(position.exit_time, instrument)
+            compute_session_end(position.exit_time, instrument)
             if settings.watch_window_mode == WatchWindowMode.SESSION_END
             else None
         )
@@ -102,7 +102,7 @@ def run_simulation_for_position(
     _upsert_outcomes(db_path, outcomes)
 
 
-def _compute_session_end(exit_time_unix: int, instrument: str) -> int:
+def compute_session_end(exit_time_unix: int, instrument: str) -> int:
     """The next occurrence of cal.close (HH:MM in cal.timezone) on/after exit_time."""
     cal = default_session(instrument)
     tz = ZoneInfo(cal.timezone)

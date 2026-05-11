@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from pydantic import ValidationError
 
 from config import Config
@@ -26,7 +26,11 @@ from services.virtual_targets_config import (
     list_settings,
     upsert_settings,
 )
-from services.virtual_targets_db import enqueue_simulation, mark_outcomes_stale
+from services.virtual_targets_db import (
+    compute_session_end,
+    enqueue_simulation,
+    mark_outcomes_stale,
+)
 
 log = get_logger("routes.virtual_targets")
 
@@ -474,6 +478,7 @@ def _requeue_for_real_account(db_path: Path, executor, account: str, instrument:
         for r in rows
     ]
     positions, _ = build_positions(executions)
+    fetch_fn = current_app.config.get("FTL_OHLC_FETCH_FN")
     requeued = 0
     for p in positions:
         if p.exit_time is None:
@@ -486,6 +491,25 @@ def _requeue_for_real_account(db_path: Path, executor, account: str, instrument:
             entry_execution_id=p.entry_execution_id,
         )
         requeued += 1
+
+        # Also enqueue an OHLC fetch for this position's bar window so the
+        # simulation has data when it runs. Without this, freshly-PUT settings
+        # leave outcomes PENDING until the scheduled coverage maintainer runs.
+        if fetch_fn is not None:
+            window_start = p.entry_time
+            try:
+                window_end = compute_session_end(p.exit_time, instrument)
+            except Exception:
+                window_end = p.exit_time + 24 * 60 * 60
+            executor.submit(
+                fetch_fn,
+                db_path=db_path,
+                instrument=instrument,
+                timeframe="1m",
+                start=window_start,
+                end=window_end,
+                trigger="virtual_targets",
+            )
     return requeued
 
 
