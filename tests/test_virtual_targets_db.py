@@ -175,15 +175,23 @@ def test_open_position_writes_skipped_rows(tmp_path):
     assert rows[0].status == OutcomeStatus.SKIPPED
 
 
-def test_mark_outcomes_stale_flips_to_pending(db):
+def test_mark_outcomes_stale_deletes_outcomes(db):
+    """After mark_outcomes_stale, outcomes are removed entirely so a new
+    simulation can write the correct number of target_n rows from scratch.
+    This avoids orphan TP_n rows stuck pending when the new settings have
+    fewer targets than before."""
     upsert_settings(db, _settings())
     run_simulation_for_position(db, account="*", instrument="MNQ", entry_execution_id="exec-entry")
-    n = mark_outcomes_stale(db, account="*", instrument="MNQ")
-    assert n == 1
-    rows = list_outcomes_for_position(
+    rows_before = list_outcomes_for_position(
         db, account="*", instrument="MNQ", entry_execution_id="exec-entry"
     )
-    assert rows[0].status == OutcomeStatus.PENDING
+    assert len(rows_before) >= 1
+    n = mark_outcomes_stale(db, account="*", instrument="MNQ")
+    assert n >= 1
+    rows_after = list_outcomes_for_position(
+        db, account="*", instrument="MNQ", entry_execution_id="exec-entry"
+    )
+    assert rows_after == []
 
 
 def test_delete_for_executions_cascades(db):

@@ -568,38 +568,64 @@ def _outcome_to_dict(o, settings, override_row) -> dict:
 
 
 def _build_positions_for(db_path, account: str, instrument: str):
+    """Rebuild positions for (account, instrument).
+
+    When account == "*" (wildcard), the executions filter is loosened to all
+    accounts on this instrument, but executions are grouped by real account
+    BEFORE running build_positions. Mixing accounts in a single walk would
+    let a Buy from one account close a Sell from another and corrupt the
+    position math.
+    """
+    from collections import defaultdict
+
     from db import connect
 
     conn = connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT nt_execution_id, account, instrument, timestamp, side, "
-            "  original_action, quantity, price, commission, entry_exit, "
-            "  position_after, source_order_id, source_filename, imported_at "
-            "FROM executions WHERE account=? AND instrument=? "
-            "ORDER BY timestamp, nt_execution_id",
-            (account, instrument),
-        ).fetchall()
+        if account == "*":
+            rows = conn.execute(
+                "SELECT nt_execution_id, account, instrument, timestamp, side, "
+                "  original_action, quantity, price, commission, entry_exit, "
+                "  position_after, source_order_id, source_filename, imported_at "
+                "FROM executions WHERE instrument=? "
+                "ORDER BY account, timestamp, nt_execution_id",
+                (instrument,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT nt_execution_id, account, instrument, timestamp, side, "
+                "  original_action, quantity, price, commission, entry_exit, "
+                "  position_after, source_order_id, source_filename, imported_at "
+                "FROM executions WHERE account=? AND instrument=? "
+                "ORDER BY timestamp, nt_execution_id",
+                (account, instrument),
+            ).fetchall()
     finally:
         conn.close()
-    executions = [
-        Execution(
-            nt_execution_id=r["nt_execution_id"],
-            account=r["account"],
-            instrument=r["instrument"],
-            timestamp=r["timestamp"],
-            side=r["side"],
-            original_action=r["original_action"],
-            quantity=r["quantity"],
-            price=r["price"],
-            commission=r["commission"],
-            entry_exit=r["entry_exit"],
-            position_after=r["position_after"],
-            source_order_id=r["source_order_id"],
-            source_filename=r["source_filename"],
-            imported_at=r["imported_at"],
+
+    by_account: dict[str, list[Execution]] = defaultdict(list)
+    for r in rows:
+        by_account[r["account"]].append(
+            Execution(
+                nt_execution_id=r["nt_execution_id"],
+                account=r["account"],
+                instrument=r["instrument"],
+                timestamp=r["timestamp"],
+                side=r["side"],
+                original_action=r["original_action"],
+                quantity=r["quantity"],
+                price=r["price"],
+                commission=r["commission"],
+                entry_exit=r["entry_exit"],
+                position_after=r["position_after"],
+                source_order_id=r["source_order_id"],
+                source_filename=r["source_filename"],
+                imported_at=r["imported_at"],
+            )
         )
-        for r in rows
-    ]
-    positions, _ = build_positions(executions)
-    return positions
+
+    all_positions: list = []
+    for execs in by_account.values():
+        positions, _ = build_positions(execs)
+        all_positions.extend(positions)
+    return all_positions

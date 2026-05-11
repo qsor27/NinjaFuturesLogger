@@ -243,26 +243,27 @@ def _row_to_outcome(row) -> TargetOutcome:
 
 
 def mark_outcomes_stale(db_path: Path, *, account: str, instrument: str) -> int:
-    """Flip outcomes to PENDING for an instrument.
+    """Delete outcomes so the next simulation rewrites them at the current
+    settings revision.
 
-    When account == "*" (catch-all), the account filter is dropped so all
-    real-account outcomes for the instrument are marked stale. Otherwise
-    only the matching account's rows are affected.
+    Cleaner than flip-to-pending because it handles the case where the new
+    settings have fewer targets than before — orphan target_n rows (e.g. TP4
+    after switching from [10,20,40] to [60,100]) would otherwise stay pending
+    forever since the new simulation never emits them. Overrides in
+    virtual_target_overrides are preserved (separate table). When account
+    == "*" (catch-all), the account filter is dropped so all real-account
+    outcomes for the instrument are removed.
     """
     conn = connect(db_path)
     try:
         if account == "*":
             cur = conn.execute(
-                "UPDATE target_outcomes SET status='pending', "
-                "  hit_phase=NULL, hit_time=NULL "
-                "WHERE instrument=?",
+                "DELETE FROM target_outcomes WHERE instrument=?",
                 (instrument,),
             )
         else:
             cur = conn.execute(
-                "UPDATE target_outcomes SET status='pending', "
-                "  hit_phase=NULL, hit_time=NULL "
-                "WHERE account=? AND instrument=?",
+                "DELETE FROM target_outcomes WHERE account=? AND instrument=?",
                 (account, instrument),
             )
         conn.commit()
