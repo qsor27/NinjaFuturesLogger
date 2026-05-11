@@ -21,9 +21,12 @@ def _virtual_target_counters(db_path) -> dict:
             ).fetchone()[0]
             stale = conn.execute(
                 "SELECT COUNT(*) FROM target_outcomes o "
-                "JOIN virtual_target_settings s "
-                "  ON s.account=o.account AND s.instrument=o.instrument "
-                "WHERE o.settings_revision < s.settings_revision"
+                "WHERE o.settings_revision < COALESCE( "
+                "  (SELECT s.settings_revision FROM virtual_target_settings s "
+                "   WHERE s.account=o.account AND s.instrument=o.instrument), "
+                "  (SELECT s.settings_revision FROM virtual_target_settings s "
+                "   WHERE s.account='*' AND s.instrument=o.instrument)"
+                ")"
             ).fetchone()[0]
         finally:
             conn.close()

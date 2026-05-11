@@ -326,6 +326,31 @@ def build_virtual_targets_blueprint(config: Config, services) -> Blueprint:
             d["hit_rate"] = (d["applied_hit"] / denom) if denom else 0.0
             d["avg_runner_pnl_per_trade"] = d["total_runner_pnl_dollars"] / denom if denom else 0.0
 
+        # Compute stale_count scoped to the same filter as the stats body.
+        # Applicable settings revision is the real-account row if present,
+        # else the wildcard `*` row for the instrument.
+        conn = connect(db_path)
+        try:
+            stale_sql = (
+                "SELECT COUNT(*) FROM target_outcomes o "
+                "WHERE o.settings_revision < COALESCE( "
+                "  (SELECT s.settings_revision FROM virtual_target_settings s "
+                "   WHERE s.account=o.account AND s.instrument=o.instrument), "
+                "  (SELECT s.settings_revision FROM virtual_target_settings s "
+                "   WHERE s.account='*' AND s.instrument=o.instrument)"
+                ")"
+            )
+            stale_params: list = []
+            if instrument:
+                stale_sql += " AND o.instrument=?"
+                stale_params.append(instrument)
+            if account and account != "*":
+                stale_sql += " AND o.account=?"
+                stale_params.append(account)
+            stale_count = conn.execute(stale_sql, stale_params).fetchone()[0]
+        finally:
+            conn.close()
+
         return jsonify(
             {
                 "instrument": instrument,
@@ -334,7 +359,7 @@ def build_virtual_targets_blueprint(config: Config, services) -> Blueprint:
                 "n_targets": sum(d["n"] for d in by_n.values()),
                 "policy_in_effect": policy_value,
                 "by_target": sorted(by_n.values(), key=lambda d: d["target_n"]),
-                "stale_count": 0,
+                "stale_count": int(stale_count),
             }
         )
 

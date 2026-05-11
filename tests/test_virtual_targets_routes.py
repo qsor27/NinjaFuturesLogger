@@ -431,3 +431,45 @@ def test_needs_review_lists_ambiguous_without_override(client):
     )
     resp = c.get("/api/virtual-targets/needs-review?instrument=MNQ")
     assert resp.get_json()["items"] == []
+
+
+def test_stats_stale_count_reflects_revision_lag(client):
+    """When settings revision is bumped after outcomes are computed, stale_count
+    reflects the count of stale outcome rows."""
+    c, db = client
+    _seed_for_hit_outcome(db)
+
+    # Initial state: stale_count == 0
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    assert resp.get_json()["stale_count"] == 0
+
+    # Bump the settings revision by upserting the same settings again. We use
+    # the service directly so the bump happens without re-running simulations
+    # (which would refresh outcomes and zero out the lag).
+    from models.virtual_target import (
+        AmbiguousPolicy,
+        TrailingMode,
+        VirtualTargetSettings,
+        WatchWindowMode,
+    )
+    from services.virtual_targets_config import upsert_settings
+
+    upsert_settings(
+        db,
+        VirtualTargetSettings(
+            account="*",
+            instrument="MNQ",
+            enabled=True,
+            target_distances_pts=[20.0],
+            be_offset_pts=1.0,
+            watch_window_mode=WatchWindowMode.SESSION_END,
+            trailing_mode=TrailingMode.NONE,
+            ambiguous_policy=AmbiguousPolicy.CONSERVATIVE,
+            runner_contracts=1.0,
+            runner_commission_per_side=0.5,
+            settings_revision=1,  # ignored; service bumps deterministically
+        ),
+    )
+
+    resp = c.get("/api/virtual-targets/stats?instrument=MNQ&account=%2A")
+    assert resp.get_json()["stale_count"] == 1
