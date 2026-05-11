@@ -1,2 +1,34 @@
 {% extends "base.html" %}
-{% block content %}<h1>Target Analysis</h1><p>Coming next.</p>{% endblock %}
+{% block content %}
+<div id="ta-root">
+  <h1>Target Analysis</h1>
+  <p style="color: var(--text-secondary);">Hit rates and hypothetical runner P&L for virtual profit targets.</p>
+
+  <div class="filters" id="ta-filters">
+    <label>Instrument
+      <select id="ta-instrument">
+        <option value="">All</option>
+      </select>
+    </label>
+    <label>Side
+      <select id="ta-side">
+        <option value="">Both</option>
+        <option value="Long">Long</option>
+        <option value="Short">Short</option>
+      </select>
+    </label>
+    <label>From (YYYY-MM-DD)
+      <input type="date" id="ta-from">
+    </label>
+    <label>To (YYYY-MM-DD)
+      <input type="date" id="ta-to">
+    </label>
+    <button id="ta-apply">Apply</button>
+  </div>
+
+  <div id="ta-stale-banner" class="notice" style="display:none;"></div>
+  <div id="ta-cards"></div>
+  <div id="ta-summary" style="margin-top: 16px; color: var(--text-secondary);"></div>
+</div>
+<script type="module" src="{{ url_for('static', filename='js/target_analysis.js') }}" defer></script>
+{% endblock %}
