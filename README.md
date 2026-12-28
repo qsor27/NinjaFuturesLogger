@@ -2,6 +2,8 @@
 
 A self-hosted web application for reviewing and analyzing your NinjaTrader 8 futures trades. It runs on your own machine, imports trade executions automatically as you trade, and gives you a searchable journal with charts and statistics.
 
+**Already have it? See [Updating](#updating).**
+
 ---
 
 ## How It Works
@@ -16,10 +18,17 @@ The critical connection is that **the folder NinjaTrader writes to and the folde
 
 ---
 
+## Two Ways to Install
+
+- **Windows app (easiest):** download **NinjaFuturesLogger-Setup** from the [latest release](https://github.com/qsor27/NinjaFuturesLogger/releases/latest) and run it. It has its own window and doesn't need Docker. Then do Steps 4 to 6 below; the setup screen shows you the inbox folder to use.
+- **Docker:** follow all the steps below.
+
+---
+
 ## What You Need
 
 - A Windows PC running NinjaTrader 8
-- [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) (free)
+- [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) (free), for the Docker install only
 - About 10 minutes
 
 ---
@@ -175,9 +184,9 @@ You should see the NinjaFuturesLogger interface. It will be empty until you star
 
 The `ExecutionExporter` indicator runs inside NinjaTrader and writes a CSV file every time you execute a trade. It is a NinjaScript indicator. NinjaTrader does not have a "import a single `.cs` file" button — you place the source file into NinjaTrader's `Custom` folder and then compile it from inside the NinjaScript Editor. The steps below are the ones that actually work.
 
-### 4a. Download the indicator file
+### 4a. Download the two files
 
-Download [`ExecutionExporter.cs`](ninjascript/ExecutionExporter.cs) from this repository. On GitHub, open the file and click the **Download raw file** button (or right-click **Raw** → **Save link as...**). Save it somewhere temporary like your Downloads folder.
+Download [`ExecutionExporter.cs`](ninjascript/ExecutionExporter.cs) and [`TradeValidationShared.cs`](ninjascript/TradeValidationShared.cs) from this repository. The first needs the second to compile. On GitHub, open each file and click the **Download raw file** button (or right-click **Raw** → **Save link as...**). Save them somewhere temporary like your Downloads folder.
 
 ### 4b. Find your NinjaTrader `Custom\Indicators` folder
 
@@ -191,9 +200,11 @@ Windows will expand `%USERPROFILE%` to your user profile. This resolves correctl
 
 If the `Indicators` subfolder does not exist, NinjaTrader 8 is not fully installed yet — open it once first so it creates the folder structure, then come back.
 
-### 4c. Copy the `.cs` file into that folder
+### 4c. Copy the files
 
 Move (or copy) `ExecutionExporter.cs` from your Downloads folder into `...\NinjaTrader 8\bin\Custom\Indicators\`. The file must sit **directly** in `Indicators\` — do not place it inside a sub-folder.
+
+Copy `TradeValidationShared.cs` into the **AddOns** folder, which is next to `Indicators`: `...\NinjaTrader 8\bin\Custom\AddOns\`.
 
 ### 4d. Compile inside NinjaTrader
 
@@ -260,16 +271,224 @@ If no CSV file appears in `inbox` after trading, the indicator's Export Path is 
 
 ---
 
-## Keeping the App Updated
+## Updating
 
-When a new version is released, update with two commands from the folder containing your `docker-compose.yml`:
+Updating keeps your trades, notes and settings. They live in your **data folder**, which is separate from the app.
+
+**You need to do two things:**
+
+1. Update the **app**. Use the one section below that matches how you installed it.
+2. Update the **NinjaTrader files**, but only if the [release page](https://github.com/qsor27/NinjaFuturesLogger/releases/latest) says they changed.
+
+### Which install do I have?
+
+| What you see on your PC | You have | Go to |
+|---|---|---|
+| You open **NinjaFuturesLogger** from the Start menu or a desktop icon, and it has its own window | The Windows app | [Update the Windows app](#update-the-windows-app) |
+| You open `http://localhost:8000` in a browser, and Docker Desktop (the whale icon) is running | Docker | [Update the Docker version](#update-the-docker-version) |
+| You downloaded the whole project with `git clone` and build it yourself | Source code | [Update a source code install](#update-a-source-code-install) |
+
+### Before any update
+
+1. Pick a time when you are **not trading**.
+2. Read the [release page](https://github.com/qsor27/NinjaFuturesLogger/releases/latest). It says what changed and whether the NinjaTrader files changed.
+3. **Never uninstall first.** You don't need to, and the uninstaller offers to delete your trades.
+
+---
+
+### Update the Windows app
+
+About 5 minutes.
+
+**Step 1: Close the app.** Click the **X** on the NinjaFuturesLogger window.
+
+**Step 2: Make a safety copy of your trades.**
+
+1. Open File Explorer.
+2. Click the address bar at the top, paste this and press Enter:
+   ```
+   %LOCALAPPDATA%\NinjaFuturesLogger
+   ```
+3. Right-click the **data** folder and choose **Copy**.
+4. Right-click your Desktop and choose **Paste**.
+
+If you chose a different data folder when you installed, copy that folder instead.
+
+**Step 3: Download the new version.**
+
+1. Open the [latest release](https://github.com/qsor27/NinjaFuturesLogger/releases/latest).
+2. Under **Assets**, click the file that starts with **NinjaFuturesLogger-Setup** and ends with **.exe**.
+
+**Step 4: Run it.**
+
+1. Open your Downloads folder and double-click the file.
+2. If Windows shows a blue **"Windows protected your PC"** box, click **More info**, then **Run anyway**. It appears because the installer isn't signed. Only do this for a file you downloaded from the release page above.
+3. **Select Destination Location:** don't change it. Click **Next**. If it says the folder already exists, click **Yes**.
+4. **Select Data Directory: stop and check this one.** It must show the folder your trades are in now. If it doesn't, click **Browse** and choose that folder. Then click **Next**.
+5. **Select Network Port:** click **Next**. Your current port is kept, whatever this page shows.
+6. Click **Next** on any other page, then **Install**, then **Finish**.
+
+**Step 5: Check that it worked.**
+
+1. Open NinjaFuturesLogger. Your trades should be there.
+2. Open Windows **Settings → Apps → Installed apps** and find **NinjaFuturesLogger**. The version should match the release page.
+
+Then go to [Update the NinjaTrader files](#update-the-ninjatrader-files) if the release page says they changed. You can delete the safety copy after a few days.
+
+> **The app opens but your trades are missing?** They are almost certainly safe. The app is looking in the wrong folder. Close it, run the installer again, and choose your real data folder in step 4.
+
+---
+
+### Update the Docker version
+
+About 5 minutes. Docker Desktop must be running (look for the whale icon near the clock).
+
+**Step 1: Open PowerShell.** Press the **Windows key**, type `powershell`, press Enter.
+
+**Step 2: Find your two folders.** Paste each line and press Enter:
+
+```
+docker inspect ninjafutureslogger | findstr working_dir
+docker inspect ninjafutureslogger | findstr Source
+```
+
+- The first shows the folder that holds your `docker-compose.yml` file.
+- The second shows your data folder.
+
+The paths may show doubled backslashes (`C:\\Trading`). Read them as single ones (`C:\Trading`).
+
+**Step 3: Go to the first folder.** Type `cd`, a space, then the folder in quotes. For example:
+
+```
+cd "C:\FuturesTradingLog"
+```
+
+**Step 4: Stop the app.**
+
+```
+docker compose down
+```
+
+**Step 5: Make a safety copy of your trades.** In File Explorer, right-click your data folder, choose **Copy**, then paste it on your Desktop.
+
+**Step 6: Download the new version and start it.** Run these one at a time:
 
 ```
 docker compose pull
 docker compose up -d
 ```
 
-This downloads the new image and restarts the container. Your data folder and database are untouched — they live on your hard drive, outside the container.
+**Step 7: Check that it worked.**
+
+```
+docker exec ninjafutureslogger printenv FTL_IMAGE_TAG
+```
+
+This prints the version you are running. It should match the release page. Then open `http://localhost:8000` and press **Ctrl + F5** once. Your trades should be there.
+
+Then go to [Update the NinjaTrader files](#update-the-ninjatrader-files) if the release page says they changed.
+
+> **"no configuration file provided"** means PowerShell is in the wrong folder. Repeat step 3.
+>
+> **"Cannot connect to the Docker daemon"** or **"error during connect"** means Docker Desktop isn't running. Start it from the Start menu, wait a minute, and try again.
+>
+> **The version didn't change?** Pulling the image inside Docker Desktop doesn't update the running app. Use the commands above.
+
+---
+
+### Update a source code install
+
+Only for people who used `git clone`. Open PowerShell in the project folder.
+
+1. Stop the app the same way you normally do.
+2. Copy your data folder somewhere safe. With `docker-compose.dev.yml` it is the `data` folder inside the project.
+3. Get the new code:
+   ```
+   git pull
+   ```
+4. Start it again with the line that matches how you run it:
+   ```
+   docker compose up -d --build
+   docker compose -f docker-compose.dev.yml up -d --build
+   ```
+   If you run it with Python instead of Docker, run `pip install -r requirements.txt`, then start it as you normally do.
+
+> **"Your local changes would be overwritten"** and the file is `data/config/app.json`? Those are your own settings. Copy that file to your Desktop, run `git checkout -- data/config/app.json`, run `git pull` again, then copy your file back over the new one.
+
+---
+
+### Update the NinjaTrader files
+
+**Skip this if the release page says the NinjaTrader files didn't change.** Updating the app does not update these.
+
+**Step 1: Download the files.**
+
+1. Open the [latest release](https://github.com/qsor27/NinjaFuturesLogger/releases/latest).
+2. Under **Assets**, click **Source code (zip)**.
+3. In your Downloads folder, right-click the zip and choose **Properties**. If there is an **Unblock** box at the bottom, tick it and click **OK**.
+4. Right-click the zip again and choose **Extract All**, then **Extract**.
+5. Open the extracted folder, then open the **ninjascript** folder inside it.
+
+**Step 2: Open your NinjaTrader folder.** Open a second File Explorer window, paste this in the address bar and press Enter:
+
+```
+%USERPROFILE%\Documents\NinjaTrader 8\bin\Custom
+```
+
+If Windows can't find it, your Documents folder is probably in OneDrive. Try `%OneDrive%\Documents\NinjaTrader 8\bin\Custom`.
+
+**Step 3: Copy the files you use.** Choose **Replace the files in the destination** when Windows asks. Only copy add-ons you already have.
+
+| You use | Copy these files | Into this folder |
+|---|---|---|
+| Trade import (everyone) | `ExecutionExporter.cs` | `Indicators` |
+| | `TradeValidationShared.cs` | `AddOns` |
+| Trade Feedback | `TradeFeedbackIndicator.cs` | `Indicators` |
+| | `TradeFeedbackAddOn.cs` | `AddOns` |
+| Setup Gate | See below | |
+
+- `ExecutionExporter.cs` **needs** `TradeValidationShared.cs`. Without it, NinjaTrader shows errors.
+- Keep only **one** copy of each file. Two copies in different folders also cause errors.
+- Don't copy any file whose name ends in `Tests.cs`.
+
+**Setup Gate:** it has its own installer, which also updates `ExecutionExporter.cs`. In the extracted folder that contains **ninjascript**, click the address bar, type `powershell` and press Enter. Paste this and press Enter:
+
+```
+powershell -ExecutionPolicy Bypass -File ninjascript\install-gate.ps1
+```
+
+Your Setup Gate settings are kept.
+
+**Step 4: Compile.**
+
+1. Open NinjaTrader.
+2. In the Control Center, click **New → NinjaScript Editor**.
+3. Double-click **ExecutionExporter** under **Indicators**, then press **F5**.
+4. Wait for it to finish. There should be no errors at the bottom.
+5. Close NinjaTrader completely and open it again.
+
+**Step 5: Check that it worked.** Make a simulated trade. It should appear in NinjaFuturesLogger within a few seconds.
+
+> **Errors that mention "TradeValidationShared" or "PositionValidationTracker"?** `TradeValidationShared.cs` is missing. Copy it into `AddOns` and press F5 again.
+>
+> **Errors that say "already contains a definition"?** There are two copies of a file. Delete the older one and press F5 again.
+
+**TradingView script:** if you use Rejection Levels, open it in TradingView's Pine Editor, select everything, paste in the new contents of `tradingview\rejection-levels.pine`, and click **Save**.
+
+---
+
+### If an update goes wrong
+
+Your safety copy has everything. To go back:
+
+1. Close the app, or run `docker compose down`.
+2. Rename your current data folder, for example to `data-broken`. Don't delete it.
+3. Copy your safety copy back to the original place, with the original name.
+4. Install the older version:
+   - **Windows app:** download the older setup file from [all releases](https://github.com/qsor27/NinjaFuturesLogger/releases) and run it.
+   - **Docker:** in `docker-compose.yml`, change `:latest` at the end of the `image:` line to the older version without the "v", such as `:0.8.0`. Then run `docker compose pull` and `docker compose up -d`. Change it back to `:latest` when you want updates again.
+
+Still stuck? If the app opens, go to **System** in the menu and click **Download Support Bundle**. Send that file to whoever is helping you.
 
 ---
 
