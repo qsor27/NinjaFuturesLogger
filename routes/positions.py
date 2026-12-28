@@ -9,8 +9,8 @@ from models.execution import Execution
 from models.position import ENTRY_METHODS, TREND_ALIGNMENTS
 from routes import db_path as _db_path
 from routes._params import BadParam, int_arg
-from services.execution_db import load_executions
 from services.db_backup import BackupError
+from services.execution_db import load_executions
 from services.instruments import effective_commission, get_multiplier
 from services.integrity_db import mark_ignored, mark_resolved_by_user
 from services.markers import build_markers
@@ -168,7 +168,7 @@ def _filter_from_body(raw) -> PositionFilter:
             continue
         values = value if key == "account" and isinstance(value, list) else [value]
         for v in values:
-            if isinstance(v, bool) or not isinstance(v, (str, int)):
+            if isinstance(v, bool) or not isinstance(v, str | int):
                 raise ValueError(f"filter field {key!r} has an invalid value")
             args.add(key, str(v))
     return _parse_filter_from_query(args)
