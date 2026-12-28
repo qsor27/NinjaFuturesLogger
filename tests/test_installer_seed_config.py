@@ -81,3 +81,10 @@ def test_seed_template_static_lines_match_pages_pas():
             "update SEED_TEMPLATE/STATIC_FRAGMENTS to match SeedAppJsonIfMissing"
         )
         assert fragment in rendered, f"SEED_TEMPLATE dropped {fragment!r} — resync with pages.pas"
+
+
+def test_update_starts_from_the_folder_the_user_already_has():
+    pascal = PAGES_PAS.read_text(encoding="utf-8")
+    assert "RegQueryStringValue(HKCU, 'Software\\NinjaFuturesLogger', 'DataDir', Result)" in pascal
+    assert "DataDirPage.Values[0] := StartDataDir();" in pascal
+    assert "DataDirPage.Values[0] := DefaultDataDir();" not in pascal
