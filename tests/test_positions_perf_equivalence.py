@@ -1,13 +1,18 @@
 """Issue #8: results of the positions list and statistics must not change when
 the loading path is optimized. The reference below is the pre-change pipeline
-(load everything, build, sort, apply_filters, paginate), kept verbatim."""
+(load everything, build, sort, apply_filters, paginate). It runs with full
+Pydantic validation switched back on, as it was before the change; otherwise it
+would share the shortcut it is meant to check."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 
 import pytest
 
 from config import Config
 from db import connect
+from models.base import StrictModel
 from models.browsing import PageMeta, PositionListPage
 from models.statistics import StatsFilter
 from services.execution_db import load_executions
@@ -24,7 +29,20 @@ N_POSITIONS = 400
 PAGE_SIZE = 20
 
 
+@contextmanager
+def full_validation() -> Iterator[None]:
+    """Make from_trusted validate again: strict types, every field, model_post_init."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(StrictModel, "from_trusted", classmethod(lambda cls, values: cls(**values)))
+        yield
+
+
 def reference_page(db_path, filter_, page, page_size) -> PositionListPage:
+    with full_validation():
+        return _reference_page(db_path, filter_, page, page_size)
+
+
+def _reference_page(db_path, filter_, page, page_size) -> PositionListPage:
     pushdown = filter_.accounts[0] if len(filter_.accounts) == 1 else None
     executions = load_executions(db_path, account=pushdown, instrument=filter_.instrument)
     groups: dict[tuple[str, str], list] = {}
@@ -89,9 +107,24 @@ def test_list_positions_page_matches_reference(seeded, name):
         got = list_positions_page(seeded.db_path, filter_=flt, page=page, page_size=PAGE_SIZE)
         want = reference_page(seeded.db_path, flt, page, PAGE_SIZE)
         assert got == want
+        assert got.model_dump_json() == want.model_dump_json()  # 1 and 1.0 differ here
         assert got.page.total_pages == want.page.total_pages
         assert got.page.has_next == want.page.has_next
         assert got.page.has_prev == want.page.has_prev
+
+
+def test_unvalidated_models_equal_validated_ones(seeded):
+    fast = load_executions(seeded.db_path)
+    with full_validation():
+        slow = load_executions(seeded.db_path)
+    assert fast == slow
+    assert [e.model_dump_json() for e in fast] == [e.model_dump_json() for e in slow]
+    assert [e.model_fields_set for e in fast] == [e.model_fields_set for e in slow]
+
+
+def test_reference_really_validates():
+    with full_validation(), pytest.raises(ValueError):
+        type(make_execution("x")).from_trusted({"nt_execution_id": 1})
 
 
 def test_seed_is_deterministic_and_covers_branches(seeded):
@@ -103,6 +136,11 @@ def test_seed_is_deterministic_and_covers_branches(seeded):
 
 
 def _reference_loaded(cfg: Config, flt: StatsFilter):
+    with full_validation():
+        return _reference_loaded_validated(cfg, flt)
+
+
+def _reference_loaded_validated(cfg: Config, flt: StatsFilter):
     """Pre-change load_closed_positions, as (with_pnl, missing_mult, open) id lists."""
     from services.statistics import _in_session_range
 

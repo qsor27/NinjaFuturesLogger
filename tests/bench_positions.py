@@ -7,7 +7,8 @@ Run (from the repo root):
 Seeds a throw-away database per size from tests/synthetic_db.py (fixed seed,
 so every run times the same data), then prints a table of best-of-N timings in
 milliseconds. Not collected by pytest; tests/test_bench_smoke.py runs it at a
-tiny size to prove it executes. Run it in the sandbox via .ci/test.sh.
+tiny size to prove it executes. To time it in the sandbox, add the command to
+.ci/test.sh for one run; don't commit that.
 """
 
 import argparse
