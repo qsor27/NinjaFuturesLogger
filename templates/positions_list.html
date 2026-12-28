@@ -9,6 +9,12 @@
   #list-root table.positions-table th:active { cursor: grabbing; }
   #list-root table.positions-table th.col-dragging { opacity: 0.4; }
   #list-root table.positions-table th.col-drop-target { background: var(--accent-soft, rgba(139,92,246,0.25)); }
+  #list-root table.positions-table th.select-col { cursor: default; width: 1%; }
+  #list-root table.positions-table td.select-col { cursor: default; }
+  .selection-bar { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+  .selection-bar #delete-selected:not(:disabled) { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+  .select-all-banner { margin: 8px 0; padding: 8px 12px; border-radius: 6px; background: var(--accent-soft, rgba(139,92,246,0.25)); }
+  .select-all-banner button { margin-left: 8px; }
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/multiselect.css') }}">
 {% endblock %}
@@ -90,6 +96,11 @@
     <button type="button" id="filter-save-default">Save as default</button>
     <button type="button" id="filter-clear-default" hidden>Clear default</button>
   </form>
+  <div class="selection-bar">
+    <button type="button" id="delete-selected" disabled>Delete selected</button>
+    <span id="selection-info"></span>
+  </div>
+  <div id="select-all-banner" class="select-all-banner" hidden></div>
   <div id="list-root"></div>
   <div class="pagination" id="pagination-root"></div>
 {% endblock %}

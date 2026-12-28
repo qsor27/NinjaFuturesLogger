@@ -1,14 +1,22 @@
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from db import read_conn
+from db import read_conn, transaction
+from logging_config import get_logger
 from models.browsing import PageMeta, PositionListPage
 from models.execution import Execution
 from models.position import Fill, Position
+from services.db_backup import backup_database, backup_dir_for, prune_backups
 from services.execution_db import load_executions
 from services.flags import list_flags_for_executions
-from services.notes import list_notes_for_executions
+from services.import_db import delete_executions
+from services.integrity_db import delete_issues_for_executions
+from services.notes import list_notes_for_executions, strip_split_suffix
 from services.position_filters import PositionFilter, apply_filters, paginate
 from services.positions import build_positions, build_positions_and_fills
+
+log = get_logger("positions.delete")
 
 
 def list_positions(
@@ -137,3 +145,120 @@ def attach_metadata(db_path: Path | str, position) -> dict:
         "reviewed": reviewed,
         "custom_fields": custom_fields,
     }
+
+
+class DeleteRequestError(Exception):
+    """A refused delete request. `status` is the HTTP status to return."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class DeleteOutcome:
+    positions: int
+    executions: int
+    affected_unselected: int
+    backup: str | None = None
+
+
+def _build_all_positions(db_path: Path | str) -> list[Position]:
+    groups: dict[tuple[str, str], list[Execution]] = {}
+    for e in load_executions(db_path):
+        groups.setdefault((e.account, e.instrument), []).append(e)
+    positions: list[Position] = []
+    for group in groups.values():
+        ps, _issues = build_positions(group)
+        positions.extend(ps)
+    return positions
+
+
+def delete_positions(
+    db_path: Path | str,
+    *,
+    positions: list[tuple[str, str, str]] | None = None,
+    filter_: PositionFilter | None = None,
+    expected_count: int | None = None,
+    preview: bool = False,
+    backup_dir: Path | str | None = None,
+) -> DeleteOutcome:
+    """Permanently delete the executions behind the selected positions.
+
+    Selection is either explicit (account, instrument, entry_execution_id)
+    keys or a filter, which must name at least one account. With
+    `preview=True` nothing is changed and no backup is made.
+
+    Order: resolve and validate (refusals make no backup) -> copy the database
+    -> one transaction that deletes executions and integrity issues and records
+    the deleted keys -> prune old backups (only after success).
+    """
+    if (positions is None) == (filter_ is None):
+        raise DeleteRequestError("provide exactly one of positions or filter")
+
+    all_positions = _build_all_positions(db_path)
+    if positions is not None:
+        by_key = {(p.account, p.instrument, p.entry_execution_id): p for p in all_positions}
+        keys = list(dict.fromkeys(positions))
+        for k in keys:
+            if k not in by_key:
+                raise DeleteRequestError("position not found: " + "/".join(k), 404)
+        selected = [by_key[k] for k in keys]
+        mode = "explicit"
+    else:
+        if not filter_.accounts:
+            raise DeleteRequestError("filter must include at least one account")
+        selected = apply_filters(all_positions, filter_)
+        if not preview and expected_count is not None and expected_count != len(selected):
+            raise DeleteRequestError(
+                f"selection changed: expected {expected_count} positions, found {len(selected)}",
+                409,
+            )
+        mode = "filter"
+
+    # Split halves (#close/#open) map to their real parent row; a reversal
+    # shared by two adjacent positions is counted and deleted once.
+    id_account: dict[str, str] = {}
+    for p in selected:
+        for eid in p.execution_ids:
+            id_account[strip_split_suffix(eid)] = p.account
+    real_ids = sorted(id_account)
+
+    selected_keys = {(p.account, p.instrument, p.entry_execution_id) for p in selected}
+    doomed = set(real_ids)
+    affected = sum(
+        1
+        for p in all_positions
+        if (p.account, p.instrument, p.entry_execution_id) not in selected_keys
+        and any(strip_split_suffix(e) in doomed for e in p.execution_ids)
+    )
+    outcome = DeleteOutcome(len(selected), len(real_ids), affected)
+    if preview:
+        return outcome
+    if not real_ids:
+        raise DeleteRequestError("nothing to delete")
+
+    dest_dir = Path(backup_dir) if backup_dir is not None else backup_dir_for(db_path)
+    backup_path = backup_database(db_path, dest_dir)
+    now = int(time.time())
+    with transaction(db_path) as conn:
+        removed = delete_executions(conn, real_ids)
+        if removed != len(real_ids):
+            raise RuntimeError(f"expected to delete {len(real_ids)} executions, deleted {removed}")
+        delete_issues_for_executions(conn, real_ids)
+        conn.executemany(
+            "INSERT OR IGNORE INTO deleted_executions (nt_execution_id, account, deleted_at)"
+            " VALUES (?,?,?)",
+            [(eid, acct, now) for eid, acct in id_account.items()],
+        )
+    prune_backups(dest_dir)
+    log.info(
+        "positions deleted",
+        extra={
+            "mode": mode,
+            "positions": outcome.positions,
+            "executions": outcome.executions,
+            "backup_file": backup_path.name,
+        },
+    )
+    return DeleteOutcome(outcome.positions, outcome.executions, affected, backup_path.name)

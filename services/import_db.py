@@ -10,8 +10,14 @@ _INSERT_EXECUTION_SQL = (
     " nt_execution_id, account, instrument, timestamp, side,"
     " original_action, quantity, price, commission, entry_exit,"
     " position_after, source_order_id, source_filename, imported_at, order_name"
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING"
+    ") SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? "
+    "WHERE NOT EXISTS ("
+    " SELECT 1 FROM deleted_executions d"
+    " WHERE d.nt_execution_id = ?1 AND d.account = ?2"
+    ") ON CONFLICT DO NOTHING"
 )
+
+DELETE_CHUNK = 500
 
 
 def get_cursor(conn: sqlite3.Connection, filename: str) -> int | None:
@@ -141,11 +147,13 @@ def delete_executions(
     conn: sqlite3.Connection,
     nt_execution_ids: Sequence[str],
 ) -> int:
-    if not nt_execution_ids:
-        return 0
-    placeholders = sql_placeholders(len(nt_execution_ids))
-    cur = conn.execute(
-        f"DELETE FROM executions WHERE nt_execution_id IN ({placeholders})",
-        tuple(nt_execution_ids),
-    )
-    return int(cur.rowcount)
+    """Delete by id, chunked under SQLite's bound-variable limit."""
+    deleted = 0
+    for i in range(0, len(nt_execution_ids), DELETE_CHUNK):
+        chunk = tuple(nt_execution_ids[i : i + DELETE_CHUNK])
+        cur = conn.execute(
+            f"DELETE FROM executions WHERE nt_execution_id IN ({sql_placeholders(len(chunk))})",
+            chunk,
+        )
+        deleted += int(cur.rowcount)
+    return deleted

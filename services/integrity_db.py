@@ -61,6 +61,29 @@ def auto_resolve_missing(
     )
 
 
+def delete_issues_for_executions(
+    conn: sqlite3.Connection,
+    execution_ids: list[str],
+    *,
+    chunk: int = 300,
+) -> int:
+    """Remove integrity issues for deleted executions (no FK covers them).
+
+    Issues may be keyed on a #close/#open split half, so those are matched too.
+    """
+    deleted = 0
+    for i in range(0, len(execution_ids), chunk):
+        keys = [
+            k for eid in execution_ids[i : i + chunk] for k in (eid, f"{eid}#close", f"{eid}#open")
+        ]
+        cur = conn.execute(
+            f"DELETE FROM integrity_issues WHERE execution_id IN ({sql_placeholders(len(keys))})",
+            keys,
+        )
+        deleted += int(cur.rowcount)
+    return deleted
+
+
 def list_open_for_pair(
     conn: sqlite3.Connection,
     account: str,
