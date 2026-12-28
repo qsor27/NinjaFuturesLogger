@@ -1,4 +1,4 @@
-import { buildQuery, fetchJSON } from "./api.js";
+import { buildQuery, fetchJSON, postJSON } from "./api.js";
 import { browserTz, fmtMoney, formatTime, pnlClass, setText } from "./format.js";
 import { renderPresetSelect } from "./date_presets.js";
 import { createMultiSelect } from "./MultiSelect.js";
@@ -154,6 +154,142 @@ function saveColumnOrder(order) {
   }
 }
 
+const deleteBtn = document.getElementById("delete-selected");
+const selectionInfo = document.getElementById("selection-info");
+const selectAllBanner = document.getElementById("select-all-banner");
+
+// Selection survives re-render (column drag, paging). `selected` holds
+// hand-picked rows by key; `allMatching` (when set) means every position
+// matching the filters captured at selection time, across all pages.
+const selected = new Map();
+let allMatching = null; // { filters, count } | null
+let lastPageMeta = null;
+
+function posKey(p) {
+  return JSON.stringify([p.account, p.instrument, p.entry_execution_id]);
+}
+
+function selectionCount() {
+  return allMatching ? allMatching.count : selected.size;
+}
+
+function clearSelection() {
+  selected.clear();
+  allMatching = null;
+  updateSelectionUi();
+}
+
+function filterBody(filters) {
+  const out = {};
+  for (const [k, v] of Object.entries(filters)) {
+    if (k === "account") out.account = v;
+    else if (v !== "" && v !== null && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+function deleteRequestBody(extra = {}) {
+  if (allMatching) {
+    return { filter: filterBody(allMatching.filters), ...extra };
+  }
+  const positions = [...selected.values()].map((p) => ({
+    account: p.account,
+    instrument: p.instrument,
+    entry_execution_id: p.entry_execution_id,
+  }));
+  return { positions, ...extra };
+}
+
+function updateSelectionUi() {
+  const n = selectionCount();
+  deleteBtn.disabled = n === 0;
+  setText(selectionInfo, n === 0 ? "" : `${n} selected`);
+
+  selectAllBanner.hidden = true;
+  selectAllBanner.innerHTML = "";
+  const meta = lastPageMeta;
+  const accounts = accountMulti ? accountMulti.getSelected() : [];
+  const pageAllChecked =
+    lastPositions.length > 0 && lastPositions.every((p) => selected.has(posKey(p)));
+  if (allMatching) {
+    selectAllBanner.hidden = false;
+    const span = document.createElement("span");
+    setText(span, `All ${allMatching.count} positions matching filters are selected.`);
+    const clear = document.createElement("button");
+    clear.type = "button";
+    setText(clear, "Clear selection");
+    clear.addEventListener("click", clearSelection);
+    selectAllBanner.append(span, clear);
+  } else if (pageAllChecked && accounts.length > 0 && meta && meta.total_pages > 1) {
+    selectAllBanner.hidden = false;
+    const span = document.createElement("span");
+    setText(span, `${lastPositions.length} positions on this page are selected.`);
+    const all = document.createElement("button");
+    all.type = "button";
+    setText(all, `Select all ${meta.total} positions matching filters`);
+    all.addEventListener("click", () => {
+      allMatching = { filters: readFilters(), count: meta.total };
+      updateSelectionUi();
+      renderRows(lastPositions);
+    });
+    selectAllBanner.append(span, all);
+  }
+
+  const headBox = listRoot.querySelector("thead input.select-all-page");
+  if (headBox) {
+    const checked = (p) => allMatching || selected.has(posKey(p));
+    headBox.checked = lastPositions.length > 0 && lastPositions.every(checked);
+  }
+}
+
+function setRowSelected(p, on) {
+  if (allMatching) {
+    // Leaving "all matching": we don't hold the other pages' rows, so fall
+    // back to the rows of this page minus the one just unchecked.
+    allMatching = null;
+    selected.clear();
+    for (const q of lastPositions) selected.set(posKey(q), q);
+  }
+  if (on) selected.set(posKey(p), p);
+  else selected.delete(posKey(p));
+}
+
+async function deleteSelected() {
+  const n = selectionCount();
+  if (n === 0) return;
+  deleteBtn.disabled = true;
+  try {
+    const pv = await postJSON(
+      "/api/positions/delete",
+      deleteRequestBody({ preview: true }),
+    );
+    const lines = [
+      `Delete ${pv.positions} position(s) (${pv.executions} execution(s)) permanently?`,
+    ];
+    if (pv.affected_unselected > 0) {
+      lines.push(
+        `${pv.affected_unselected} other position(s) that are not selected share an execution with the selection and will be changed.`,
+      );
+    }
+    lines.push(
+      "A copy of the database is kept before deleting.",
+      "This cannot be undone in the app.",
+    );
+    if (!window.confirm(lines.join("\n\n"))) return;
+    const body = deleteRequestBody();
+    if (allMatching) body.expected_count = pv.positions;
+    await postJSON("/api/positions/delete", body);
+    clearSelection();
+    await load();
+  } catch (err) {
+    const msg = err && err.body && err.body.error ? err.body.error : String(err);
+    window.alert(`Delete failed: ${msg}`);
+  } finally {
+    updateSelectionUi();
+  }
+}
+deleteBtn.addEventListener("click", deleteSelected);
+
 let columnOrder = loadColumnOrder();
 let lastPositions = [];
 let dragSourceKey = null;
@@ -294,6 +430,7 @@ function renderRows(positions) {
   lastPositions = positions;
   if (positions.length === 0) {
     listRoot.innerHTML = "<p>No positions match the current filters.</p>";
+    updateSelectionUi();
     return;
   }
   const table = document.createElement("table");
@@ -301,6 +438,26 @@ function renderRows(positions) {
 
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
+  const selTh = document.createElement("th");
+  selTh.className = "select-col";
+  const headBox = document.createElement("input");
+  headBox.type = "checkbox";
+  headBox.className = "select-all-page";
+  headBox.title = "Select all on this page";
+  headBox.addEventListener("change", () => {
+    if (allMatching && !headBox.checked) {
+      allMatching = null;
+      selected.clear();
+    } else {
+      for (const p of lastPositions) {
+        if (headBox.checked) selected.set(posKey(p), p);
+        else selected.delete(posKey(p));
+      }
+    }
+    renderRows(lastPositions);
+  });
+  selTh.appendChild(headBox);
+  headRow.appendChild(selTh);
   for (const key of columnOrder) {
     const th = document.createElement("th");
     setText(th, COLUMNS[key].label);
@@ -324,6 +481,19 @@ function renderRows(positions) {
       const url = `/positions/${encodeURIComponent(p.account)}/${encodeURIComponent(p.instrument)}/${encodeURIComponent(p.entry_execution_id)}`;
       window.location.href = url;
     });
+    const selTd = document.createElement("td");
+    selTd.className = "select-col";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = allMatching !== null || selected.has(posKey(p));
+    box.addEventListener("change", () => {
+      setRowSelected(p, box.checked);
+      renderRows(lastPositions);
+    });
+    // Keep checkbox (and its cell) clicks from reaching the row's navigation.
+    selTd.addEventListener("click", (e) => e.stopPropagation());
+    selTd.appendChild(box);
+    tr.appendChild(selTd);
     for (const key of columnOrder) {
       tr.appendChild(COLUMNS[key].cell(p));
     }
@@ -332,6 +502,7 @@ function renderRows(positions) {
   table.appendChild(tbody);
   listRoot.innerHTML = "";
   listRoot.appendChild(table);
+  updateSelectionUi();
 }
 
 function renderPagination(pageMeta) {
@@ -362,7 +533,14 @@ function renderPagination(pageMeta) {
 async function load() {
   const filters = readFilters();
   pushState(filters, currentPage);
-  const data = await fetchJSON(filtersToUrl(filters, currentPage));
+  let data = await fetchJSON(filtersToUrl(filters, currentPage));
+  // After a delete the current page may no longer exist: clamp and refetch.
+  if (data.positions.length === 0 && data.page.total > 0 && currentPage > data.page.total_pages) {
+    currentPage = data.page.total_pages;
+    pushState(filters, currentPage);
+    data = await fetchJSON(filtersToUrl(filters, currentPage));
+  }
+  lastPageMeta = data.page;
   renderRows(data.positions);
   renderPagination(data.page);
 }
@@ -413,6 +591,7 @@ function renderBackToStats() {
 let suppressAutoLoad = false;
 function triggerLoad() {
   if (suppressAutoLoad) return;
+  clearSelection();
   currentPage = 1;
   load();
 }
@@ -438,6 +617,7 @@ function wirePresetDropdown() {
     if (!range) return;
     fromInput.value = range.fromISO;
     toInput.value = range.toISO;
+    clearSelection();
     currentPage = 1;
     load();
   });
@@ -458,6 +638,7 @@ function resetFilterForm() {
     }
   }
   suppressAutoLoad = false;
+  clearSelection();
   currentPage = 1;
   return load();
 }
