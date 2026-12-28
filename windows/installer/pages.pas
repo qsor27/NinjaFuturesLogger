@@ -6,12 +6,21 @@ var
   PortPage: TInputQueryWizardPage;
   ChosenPort: Integer;
 
-// Single source for the default data directory. Referenced by the wizard
-// page default, GetDataDir, and the uninstall prompt — keep it the only
+// Single source for the default data directory. Referenced by StartDataDir
+// and the uninstall prompt — keep it the only
 // place this path literal appears.
 function DefaultDataDir(): string;
 begin
   Result := ExpandConstant('{localappdata}\NinjaFuturesLogger\data');
+end;
+
+// On an update, start from the folder the user already has. The launcher reads
+// this value, and the installer rewrites it, so starting from the default would
+// silently move anyone with a custom folder to an empty database.
+function StartDataDir(): string;
+begin
+  if not RegQueryStringValue(HKCU, 'Software\NinjaFuturesLogger', 'DataDir', Result) or (Result = '') then
+    Result := DefaultDataDir();
 end;
 
 procedure InitializeWizard();
@@ -26,7 +35,7 @@ begin
     ''
   );
   DataDirPage.Add('Data directory:');
-  DataDirPage.Values[0] := DefaultDataDir();
+  DataDirPage.Values[0] := StartDataDir();
 
   PortPage := CreateInputQueryPage(
     DataDirPage.ID,
@@ -78,7 +87,7 @@ end;
 function GetDataDir(Param: string): string;
 begin
   if DataDir = '' then
-    DataDir := DefaultDataDir();
+    DataDir := StartDataDir();
   Result := DataDir;
 end;
 
