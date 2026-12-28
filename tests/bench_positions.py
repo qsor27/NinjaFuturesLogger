@@ -22,7 +22,9 @@ from config import Config, SchedulerConfig, SessionConfig, ThreadPoolConfig
 from db import connect
 from migrations import run_migrations
 from models.statistics import StatsFilter
-from services.position_filters import PositionFilter
+from services.execution_db import load_executions
+from services.position_filters import PositionFilter, apply_filters, paginate
+from services.positions import build_positions
 from services.positions_service import list_positions_page
 from services.simulation_service import SimulationService
 from services.statistics import StatisticsService
@@ -116,6 +118,34 @@ def bench_size(n: int, repeat: int) -> list[tuple[str, float]]:
                 lambda: list_positions_page(
                     cfg.db_path, filter_=PositionFilter(), page=max(1, n // PAGE_SIZE // 2),
                     page_size=PAGE_SIZE,
+                ),
+                repeat,
+            ),
+        ))
+
+        # Where the time goes for the unfiltered case: SQL + model hydration,
+        # the build_positions walk, then sort + filter + paginate.
+        execs = load_executions(cfg.db_path)
+        rows.append(("stage: load_executions", best_ms(lambda: load_executions(cfg.db_path), repeat)))
+        groups: dict[tuple[str, str], list] = {}
+        for e in execs:
+            groups.setdefault((e.account, e.instrument), []).append(e)
+
+        def build_all():
+            out = []
+            for g in groups.values():
+                out.extend(build_positions(g)[0])
+            return out
+
+        rows.append(("stage: build_positions", best_ms(build_all, repeat)))
+        built = build_all()
+        rows.append((
+            "stage: sort+filter+paginate",
+            best_ms(
+                lambda: paginate(
+                    apply_filters(sorted(built, key=lambda p: p.entry_time, reverse=True),
+                                  PositionFilter()),
+                    page=1, page_size=PAGE_SIZE,
                 ),
                 repeat,
             ),

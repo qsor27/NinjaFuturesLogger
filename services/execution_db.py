@@ -74,7 +74,9 @@ def load_executions(
     sql += " ORDER BY account, instrument, timestamp, nt_execution_id"
     with read_conn(db_path) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
-    return [execution_from_row(r) for r in rows]
+    # Rows come straight from our own table (validated on insert), so skip
+    # per-row Pydantic validation: it dominated load time at 20k positions.
+    return [Execution.model_construct(**dict(zip(r.keys(), r, strict=True))) for r in rows]
 
 
 def execution_exists(db_path: Path | str, execution_id: str) -> bool:
