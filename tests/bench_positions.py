@@ -22,7 +22,8 @@ from config import Config, SchedulerConfig, SessionConfig, ThreadPoolConfig
 from db import connect
 from migrations import run_migrations
 from models.statistics import StatsFilter
-from services.execution_db import load_executions
+from db import read_conn
+from services.execution_db import EXECUTION_COLUMNS, execution_from_row, load_executions
 from services.position_filters import PositionFilter, apply_filters, paginate
 from services.positions import build_positions
 from services.positions_service import list_positions_page
@@ -89,7 +90,7 @@ def stats_call(svc: StatisticsService, method: str, flt: StatsFilter):
     return getattr(svc, method)(flt)
 
 
-def bench_size(n: int, repeat: int) -> list[tuple[str, float]]:
+def bench_size(n: int, repeat: int, profile: bool = False) -> list[tuple[str, float]]:
     rows: list[tuple[str, float]] = []
     with tempfile.TemporaryDirectory() as tmp:
         cfg = make_config(Path(tmp))
@@ -101,6 +102,19 @@ def bench_size(n: int, repeat: int) -> list[tuple[str, float]]:
         t0 = time.perf_counter()
         seed_synthetic(cfg.db_path, n)
         rows.append(("seed (one-off)", (time.perf_counter() - t0) * 1000.0))
+
+        if profile:
+            import cProfile
+            import io
+            import pstats
+
+            pr = cProfile.Profile()
+            pr.enable()
+            list_positions_page(cfg.db_path, filter_=PositionFilter(), page=1, page_size=PAGE_SIZE)
+            pr.disable()
+            buf = io.StringIO()
+            pstats.Stats(pr, stream=buf).sort_stats("tottime").print_stats(14)
+            print(f"PROFILE list p1 [none] @ {n} (tottime):\n{buf.getvalue()}")
 
         for name, flt in LIST_CASES.items():
             rows.append((
@@ -127,6 +141,22 @@ def bench_size(n: int, repeat: int) -> list[tuple[str, float]]:
         # the build_positions walk, then sort + filter + paginate.
         execs = load_executions(cfg.db_path)
         rows.append(("stage: load_executions", best_ms(lambda: load_executions(cfg.db_path), repeat)))
+        sql = (
+            f"SELECT {EXECUTION_COLUMNS} FROM executions"
+            " ORDER BY account, instrument, timestamp, nt_execution_id"
+        )
+
+        def fetch_rows():
+            with read_conn(cfg.db_path) as c:
+                return c.execute(sql).fetchall()
+
+        rows.append(("stage:   sql fetchall only", best_ms(fetch_rows, repeat)))
+        raw = fetch_rows()
+        rows.append(("stage:   validated hydrate (old)", best_ms(
+            lambda: [execution_from_row(r) for r in raw], repeat)))
+        with read_conn(cfg.db_path) as c:
+            plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
+        print(f"query plan @ {n}: {plan}")
         groups: dict[tuple[str, str], list] = {}
         for e in execs:
             groups.setdefault((e.account, e.instrument), []).append(e)
@@ -134,7 +164,7 @@ def bench_size(n: int, repeat: int) -> list[tuple[str, float]]:
         def build_all():
             out = []
             for g in groups.values():
-                out.extend(build_positions(g)[0])
+                out.extend(build_positions(g, with_issues=False)[0])
             return out
 
         rows.append(("stage: build_positions", best_ms(build_all, repeat)))
@@ -180,9 +210,10 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sizes", default=",".join(map(str, DEFAULT_SIZES)))
     ap.add_argument("--repeat", type=int, default=3)
+    ap.add_argument("--profile", action="store_true", help="cProfile one page-1 list call")
     args = ap.parse_args(argv)
     sizes = [int(s) for s in args.sizes.split(",") if s]
-    results = {n: dict(bench_size(n, args.repeat)) for n in sizes}
+    results = {n: dict(bench_size(n, args.repeat, args.profile)) for n in sizes}
     labels = list(results[sizes[0]])
     width = max(len(label) for label in labels)
     print("BENCH positions (best of %d, ms)" % args.repeat)

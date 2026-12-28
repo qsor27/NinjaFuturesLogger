@@ -5,6 +5,7 @@ editing EXECUTION_COLUMNS + execution_from_row here and nowhere else.
 
 import sqlite3
 from collections.abc import Sequence
+from operator import itemgetter
 from pathlib import Path
 
 from db import read_conn, sql_placeholders
@@ -16,6 +17,12 @@ EXECUTION_COLUMNS: str = (
     " original_action, quantity, price, commission, entry_exit,"
     " position_after, source_order_id, source_filename, imported_at, order_name"
 )
+
+
+_COLUMN_NAMES: tuple[str, ...] = tuple(c.strip() for c in EXECUTION_COLUMNS.split(","))
+# Model field order, and the row indexes that produce it (from_trusted wants field order).
+_FIELD_ORDER: tuple[str, ...] = tuple(Execution.model_fields)
+_pick = itemgetter(*(_COLUMN_NAMES.index(f) for f in _FIELD_ORDER))
 
 
 def execution_from_row(row: sqlite3.Row) -> Execution:
@@ -74,9 +81,10 @@ def load_executions(
     sql += " ORDER BY account, instrument, timestamp, nt_execution_id"
     with read_conn(db_path) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
-    # Rows come straight from our own table (validated on insert), so skip
-    # per-row Pydantic validation: it dominated load time at 20k positions.
-    return [Execution.model_construct(**dict(zip(r.keys(), r, strict=True))) for r in rows]
+    # Rows come from our own table (validated on insert), so skip per-row
+    # Pydantic validation: measured at ~56% of list time at 20k positions (#8).
+    build = Execution.from_trusted
+    return [build(dict(zip(_FIELD_ORDER, _pick(r)))) for r in rows]
 
 
 def execution_exists(db_path: Path | str, execution_id: str) -> bool:
