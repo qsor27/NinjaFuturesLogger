@@ -47,3 +47,6 @@ inbox/
 # repo-kit:start - managed by repo-kit; edit the kit, not this block
 .worktrees/
 # repo-kit:end
+
+# Pre-delete database copies (positions bulk delete)
+backups/

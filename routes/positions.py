@@ -1,6 +1,7 @@
 import time
 
 from flask import Blueprint, jsonify, request
+from werkzeug.datastructures import MultiDict
 
 from db import read_conn, sql_placeholders, transaction
 from logging_config import get_logger
@@ -9,13 +10,16 @@ from models.position import ENTRY_METHODS, TREND_ALIGNMENTS
 from routes import db_path as _db_path
 from routes._params import BadParam, int_arg
 from services.execution_db import load_executions
+from services.db_backup import BackupError
 from services.instruments import effective_commission, get_multiplier
 from services.integrity_db import mark_ignored, mark_resolved_by_user
 from services.markers import build_markers
 from services.notes import strip_split_suffix
 from services.position_filters import PositionFilter
 from services.positions_service import (
+    DeleteRequestError,
     attach_metadata,
+    delete_positions,
     get_filter_options,
     get_position,
     get_position_with_fills,
@@ -132,6 +136,77 @@ def _parse_filter_from_query(args) -> PositionFilter:
     )
 
 
+_DELETE_FILTER_KEYS = frozenset(
+    {
+        "account",
+        "instrument",
+        "side",
+        "entry_method",
+        "trend_alignment",
+        "outcome",
+        "entry_time_min",
+        "entry_time_max",
+        "session_date_from",
+        "session_date_to",
+        "day_of_week",
+        "hour_of_day",
+        "hour_tz",
+        "trades_per_day",
+    }
+)
+
+
+def _filter_from_body(raw) -> PositionFilter:
+    """Turn a JSON filter object into a PositionFilter via the query parser."""
+    if not isinstance(raw, dict):
+        raise ValueError("filter must be an object")
+    args = MultiDict()
+    for key, value in raw.items():
+        if key not in _DELETE_FILTER_KEYS:
+            raise ValueError(f"unknown filter field: {key!r}")
+        if value is None:
+            continue
+        values = value if key == "account" and isinstance(value, list) else [value]
+        for v in values:
+            if isinstance(v, bool) or not isinstance(v, (str, int)):
+                raise ValueError(f"filter field {key!r} has an invalid value")
+            args.add(key, str(v))
+    return _parse_filter_from_query(args)
+
+
+def _parse_delete_body(body) -> dict:
+    """Validate a delete request body into delete_positions kwargs."""
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    preview = body.get("preview", False)
+    if not isinstance(preview, bool):
+        raise ValueError("preview must be a boolean")
+    has_positions, has_filter = "positions" in body, "filter" in body
+    if has_positions == has_filter:
+        raise ValueError("provide exactly one of positions or filter")
+    if has_positions:
+        raw = body["positions"]
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("positions must be a non-empty list")
+        keys = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ValueError("each position must be an object")
+            key = tuple(item.get(k) for k in ("account", "instrument", "entry_execution_id"))
+            if not all(isinstance(v, str) and v for v in key):
+                raise ValueError("position needs account, instrument and entry_execution_id")
+            keys.append(key)
+        return {"positions": keys, "preview": preview}
+    expected = body.get("expected_count")
+    if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int)):
+        raise ValueError("expected_count must be an integer")
+    return {
+        "filter_": _filter_from_body(body["filter"]),
+        "expected_count": expected,
+        "preview": preview,
+    }
+
+
 def build_positions_blueprint() -> Blueprint:
     bp = Blueprint("positions", __name__)
 
@@ -163,6 +238,39 @@ def build_positions_blueprint() -> Blueprint:
                     "has_next": result.page.has_next,
                     "has_prev": result.page.has_prev,
                 },
+            }
+        )
+
+    @bp.post("/api/positions/delete")
+    def delete_endpoint():
+        try:
+            kwargs = _parse_delete_body(request.get_json(silent=True))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        try:
+            out = delete_positions(_db_path(), **kwargs)
+        except DeleteRequestError as e:
+            return jsonify({"error": str(e)}), e.status
+        except BackupError as e:
+            log.error("pre-delete backup failed; nothing deleted", extra={"error": str(e)})
+            return jsonify({"error": f"{e}; nothing was deleted"}), 500
+        except Exception:
+            log.exception("positions delete failed; rolled back")
+            return jsonify({"error": "delete failed; nothing was deleted"}), 500
+        if kwargs["preview"]:
+            return jsonify(
+                {
+                    "positions": out.positions,
+                    "executions": out.executions,
+                    "affected_unselected": out.affected_unselected,
+                }
+            )
+        return jsonify(
+            {
+                "deleted_positions": out.positions,
+                "deleted_executions": out.executions,
+                "affected_unselected": out.affected_unselected,
+                "backup": out.backup,
             }
         )
 
