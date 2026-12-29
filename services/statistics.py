@@ -78,7 +78,7 @@ def load_closed_positions(config: Config, filter: StatsFilter) -> LoadedPosition
     closed_missing_mult: list[Position] = []
     open_positions: list[Position] = []
     for _key, group in groups.items():
-        positions, _issues = build_positions(group)
+        positions, _issues = build_positions(group, with_issues=False)
         for p in positions:
             if p.exit_time is None:
                 open_positions.append(p)

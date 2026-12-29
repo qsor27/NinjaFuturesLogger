@@ -97,7 +97,7 @@ def list_positions_page(
 
     all_positions = []
     for _key, group in groups.items():
-        ps, _issues = build_positions(group)
+        ps, _issues = build_positions(group, with_issues=False)
         all_positions.extend(ps)
 
     all_positions.sort(key=lambda p: p.entry_time, reverse=True)

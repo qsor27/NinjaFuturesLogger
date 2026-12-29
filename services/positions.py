@@ -62,23 +62,27 @@ def _make_position(fills: list[Fill], *, is_open: bool) -> Position:
         dollars_pnl = points_pnl * get_multiplier(first.instrument)
         duration_minutes = (exit_time - first.timestamp) / 60.0
 
-    return Position(
-        account=first.account,
-        instrument=first.instrument,
-        entry_execution_id=entry_fills[0].execution_id,
-        side=side,
-        entry_time=first.timestamp,
-        exit_time=exit_time,
-        quantity=entry_qty_total,
-        entry_price=entry_price,
-        exit_price=exit_price,
-        points_pnl=points_pnl,
-        dollars_pnl=dollars_pnl,
-        commission=sum(f.commission for f in fills),
-        duration_minutes=duration_minutes,
-        execution_ids=[f.execution_id for f in fills],
-        entry_method=classify_entry_method(entry_fills[0].order_name),
-        trend_alignment=classify_trend_alignment(entry_fills[0].order_name),
+    # Every value is derived from fills built out of stored executions, so skip
+    # re-validation (measured hotspot at 20k positions, #8).
+    return Position.from_trusted(
+        {
+            "account": first.account,
+            "instrument": first.instrument,
+            "entry_execution_id": entry_fills[0].execution_id,
+            "side": side,
+            "entry_time": first.timestamp,
+            "exit_time": exit_time,
+            "quantity": entry_qty_total,
+            "entry_price": entry_price,
+            "exit_price": exit_price,
+            "points_pnl": points_pnl,
+            "dollars_pnl": dollars_pnl,
+            "commission": sum(f.commission for f in fills),
+            "duration_minutes": duration_minutes,
+            "execution_ids": [f.execution_id for f in fills],
+            "entry_method": classify_entry_method(entry_fills[0].order_name),
+            "trend_alignment": classify_trend_alignment(entry_fills[0].order_name),
+        }
     )
 
 
@@ -111,8 +115,13 @@ def synthesize_fill(
 
 def build_positions_and_fills(
     executions: Sequence[Execution],
+    *,
+    with_issues: bool = True,
 ) -> tuple[list[tuple[Position, list[Fill]]], list[IntegrityIssue]]:
     """Pure function: walk executions and emit each position with its fills.
+
+    `with_issues=False` skips the Position-column cross-check (a second
+    ordering pass) and returns no issues, for callers that discard them.
 
     The Fill list is the position's walk-order view of its executions:
     direction-reversing executions appear as synthesized `#close`/`#open`
@@ -161,13 +170,16 @@ def build_positions_and_fills(
     if current:
         results.append((_make_position(current, is_open=True), current))
 
-    issues.extend(cross_check_against_source_position_column(executions))
+    if with_issues:
+        issues.extend(cross_check_against_source_position_column(executions))
     return results, issues
 
 
 def build_positions(
     executions: Sequence[Execution],
+    *,
+    with_issues: bool = True,
 ) -> tuple[list[Position], list[IntegrityIssue]]:
     """Pure function: walk executions and emit positions."""
-    results, issues = build_positions_and_fills(executions)
+    results, issues = build_positions_and_fills(executions, with_issues=with_issues)
     return [p for p, _fills in results], issues
